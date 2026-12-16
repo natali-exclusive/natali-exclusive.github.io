@@ -362,7 +362,7 @@ def olx_state(page):
 
 
 def parse_listing(src_code, url, page):
-    d = {"created": "", "title": "", "description": "", "price": None, "currency": "", "photos": [],
+    d = {"district": "", "created": "", "title": "", "description": "", "price": None, "currency": "", "photos": [],
          "params": {}, "address": "", "seller_phone": None, "seller_name": ""}
 
     # 1) OLX — у него вся информация лежит в JSON внутри страницы
@@ -391,6 +391,7 @@ def parse_listing(src_code, url, page):
                 if name and val not in (None, ""):
                     d["params"][str(name)] = str(val)
             loc = ad.get("location") or {}
+            d["district"] = loc.get("districtName") or ""
             d["address"] = ", ".join(x for x in [
                 (loc.get("cityName") or ""), (loc.get("districtName") or "")] if x)
             d["seller_name"] = ((ad.get("user") or {}).get("name") or "")
@@ -741,7 +742,7 @@ def tg_allowed(cfg, o):
 
 def notify(o, text):
     """Короткое сообщение в канал ответом на исходное объявление (если знаем его)."""
-    if not tg_allowed(CFG, o):
+    if not tg_allowed(CFG, o) or o.get("tg") is False:
         return
     chat = os.environ.get("TG_CHAT_ID")
     params = dict(chat_id=chat, text=text, parse_mode="HTML", disable_web_page_preview=True)
@@ -1163,6 +1164,13 @@ def build_card(cfg, o):
     return page_shell(cfg, title, body, desc, (o.get("photos") or [""])[0], root="../")
 
 
+def district_of(o):
+    if o.get("district"):
+        return o["district"]
+    parts = [x.strip() for x in str(o.get("address") or "").split(",")]
+    return parts[1] if len(parts) > 1 and parts[1] else ""
+
+
 def public_items(objs):
     items = []
     for o in sorted(objs, key=lambda x: -x["num"]):
@@ -1171,7 +1179,7 @@ def public_items(objs):
             "n": o["num"], "t": o["title"][:90], "a": o.get("address", ""),
             "p": p, "u": unit, "dl": "r" if is_rent(o) else "s",
             "i": (o.get("photos") or [""])[0], "r": rooms_of(o), "c": card_chips(o),
-            "f": building_floors(o), "s": area_of(o), "l": floor_of(o),
+            "f": building_floors(o), "s": area_of(o), "l": floor_of(o), "ds": district_of(o),
         })
     return items
 
@@ -1187,15 +1195,17 @@ return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img 
 
 INDEX_JS = r"""
 const $=id=>document.getElementById(id);let lim=24;const R=new Set();let DL='s';
-const F=['mn','mx','sn','sx','ln','lx','fb','q','so'],C=['nf','nl'];
+const F=['mn','mx','sn','sx','ln','lx','fb','ds','q','so'],C=['nf','nl'];
 const num=id=>+$(id).value||0;
+(()=>{const v=[...new Set(D.map(o=>o.ds).filter(Boolean))].sort();if(v.length<2){$('dsl').style.display='none';}
+ v.forEach(x=>{const o=document.createElement('option');o.value=o.textContent=x;$('ds').appendChild(o);});})();
 const hasS=D.some(o=>o.dl==='s'),hasR=D.some(o=>o.dl==='r');
 if(!(hasS&&hasR))$('tabs').style.display='none';if(!hasS)DL='r';
 function setDL(v){DL=v;document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.dl===v));$('pl').firstChild.textContent=v==='r'?'Ціна, грн/міс':'Ціна, $';}
 function save(){const p=new URLSearchParams();if(hasS&&hasR&&DL==='r')p.set('dl','r');F.forEach(k=>{if($(k).value&&!(k==='so'&&$(k).value==='new'))p.set(k,$(k).value)});C.forEach(k=>{if($(k).checked)p.set(k,1)});if(R.size)p.set('r',[...R].join(','));history.replaceState(null,'',p.toString()?'#'+p:location.pathname);}
 function load(){const p=new URLSearchParams(location.hash.slice(1));if(p.get('dl')==='r'&&hasR)DL='r';F.forEach(k=>{if(p.get(k))$(k).value=p.get(k)});C.forEach(k=>{$(k).checked=!!p.get(k)});(p.get('r')||'').split(',').filter(Boolean).forEach(r=>R.add(r));document.querySelectorAll('#rooms button').forEach(b=>b.classList.toggle('on',R.has(b.dataset.r)));setDL(DL);}
-function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked;
-let L=D.filter(o=>o.dl===DL&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
+function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),ds=$('ds').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked;
+let L=D.filter(o=>o.dl===DL&&(!ds||o.ds===ds)&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
  &&(!mn||(o.p&&o.p>=mn))&&(!mx||(o.p&&o.p<=mx))&&(!sn||(o.s&&o.s>=sn))&&(!sx||(o.s&&o.s<=sx))
  &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
  &&(!s||(('№'+o.n+' '+o.n+' '+o.t+' '+o.a+' '+o.c.join(' ')).toLowerCase().includes(s))));
@@ -1252,6 +1262,7 @@ def build_index(cfg, objs):
   <label>Поверховість<span><select id="fb"><option value="">будь-яка</option><option value="9">від 9</option><option value="12">від 12</option><option value="16">від 16</option></select></span></label>
  </div>
  <div class="frow">
+  <label id="dsl">Район<span><select id="ds"><option value="">усі райони</option></select></span></label>
   <label class="ck"><input type="checkbox" id="nf"> Не перший</label>
   <label class="ck"><input type="checkbox" id="nl"> Не останній</label>
   <input id="q" class="qq" placeholder="Пошук: №, вулиця, ЖК, ремонт…">
@@ -1449,7 +1460,7 @@ def build_admin(cfg, db, base):
             "d": o.get("added", ""), "cr": o.get("created", ""), "url": o.get("url", ""),
             "src": o.get("source_name", ""), "k": o.get("seller_kind") or "", "w": o.get("seller_why", ""),
             "ph": o.get("seller_phone") or "", "sn": o.get("seller_name", ""),
-            "rm": o.get("removed") or "", "hs": o.get("price_history") or [],
+            "rm": o.get("removed") or "", "hs": o.get("price_history") or [], "ds": district_of(o),
             "cl": f'{base}/o/{o["num"]}.html',
         })
     items.sort(key=lambda x: -x["n"])
@@ -1515,6 +1526,7 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
    <label>Кто продаёт<span><select id="kk"><option value="">все</option><option value="owner">👤 владелец</option><option value="agent">🏢 риелтор</option><option value="none">❔ не указано</option></select></span></label>
    <label>Источник<span><select id="sr"><option value="">все</option></select></span></label>
    <label>Добавлено<span><select id="pd"><option value="">за всё время</option><option value="1">последний час</option><option value="24">за сутки</option><option value="72">за 3 дня</option><option value="168">за неделю</option></select></span></label>
+   <label>Район<span><select id="ds"><option value="">все районы</option></select></span></label>
    <label>Статус<span><select id="st"><option value="">актуальные</option><option value="down">📉 цена снижена</option><option value="rm">❌ снятые</option><option value="all">все</option></select></span></label>
   </div>
   <div class="frow">
@@ -1539,7 +1551,7 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <script>
 const BASE='__BASE__';
 const $=id=>document.getElementById(id);let D=[],lim=30,DL='';const R=new Set();
-const F=['mn','mx','sn','sx','ln','lx','fb','kk','sr','pd','st','q','so'],C=['nf','nl'];
+const F=['mn','mx','sn','sx','ln','lx','fb','kk','sr','pd','ds','st','q','so'],C=['nf','nl'];
 const fmt=v=>Number(v).toLocaleString('ru-RU');
 const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=id=>+$(id).value||0;
@@ -1592,8 +1604,8 @@ ${o.rm?'':`<label class="pick"><input type="checkbox" data-sel="${o.n}" ${SEL.ha
 ${o.ph?`<div style="margin-top:6px">☎️ <a href="tel:${esc(o.ph)}"><b>${esc(o.ph)}</b></a> ${esc(o.sn)}</div>`:o.sn?`<div class="note" style="margin-top:6px">Продавец: ${esc(o.sn)}</div>`:''}
 <div class="acts"><a class="pri" href="${esc(o.url)}" target="_blank" rel="noreferrer">Оригинал ↗</a><button data-cl="${esc(o.cl)}">📋 Ссылка клиенту</button><a href="${esc(o.cl)}" target="_blank">👁</a></div></div></div>`}
 function selbar(){const n=SEL.size;$('selbar').style.display=n?'block':'none';$('selc').textContent='В подборке: '+n;st.set('kvsel',JSON.stringify([...SEL]));}
-function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),kk=$('kk').value,sr=$('sr').value,pd=num('pd'),stt=$('st').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked,now=Date.now();
-let L=D.filter(o=>(!DL||o.dl===DL)&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
+function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),kk=$('kk').value,sr=$('sr').value,pd=num('pd'),dsv=$('ds').value,stt=$('st').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked,now=Date.now();
+let L=D.filter(o=>(!DL||o.dl===DL)&&(!dsv||o.ds===dsv)&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
  &&(stt==='all'||(stt==='rm'?o.rm:stt==='down'?(!o.rm&&o.hs&&o.hs.length&&o.p<o.hs[0][1]):!o.rm))
  &&(!mn||(o.p&&o.p>=mn))&&(!mx||(o.p&&o.p<=mx))&&(!sn||(o.s&&o.s>=sn))&&(!sx||(o.s&&o.s<=sx))
  &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
@@ -1604,7 +1616,7 @@ L.sort({new:(a,b)=>b.n-a.n,pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a
 $('cnt').textContent=L.length+' из '+D.length;
 $('g').innerHTML=L.slice(0,lim).map(card).join('')||'<p class="note">Ничего не найдено</p>';
 $('more').style.display=L.length>lim?'inline-block':'none';save();selbar();}
-function init(){fill('sr',D.map(o=>o.src));load();
+function init(){fill('sr',D.map(o=>o.src));fill('ds',D.map(o=>o.ds));load();
  const alive=new Set(D.filter(o=>!o.rm).map(o=>o.n));SEL=new Set([...SEL].filter(n=>alive.has(n)));
  F.concat(C).forEach(x=>$(x).addEventListener('input',()=>{lim=30;draw()}));
  document.querySelectorAll('#rooms button').forEach(b=>b.onclick=()=>{const r=b.dataset.r;R.has(r)?R.delete(r):R.add(r);b.classList.toggle('on');lim=30;draw()});
@@ -1665,6 +1677,8 @@ def main():
         code, name, base_url, pattern = info
         pattern = s.get("link_regex") or pattern
         category = s.get("category") or "Квартири"
+        telegram_on = s.get("telegram", True)  # False — только сайт и База, без Telegram
+        district_default = s.get("district", "")
         log(f"\n== {name}: {url}")
         links, labels = [], {}
         for n in range(1, int(s.get("pages", cfg.get("pages", 2))) + 1):
@@ -1723,7 +1737,8 @@ def main():
                  "price": d["price"], "currency": d["currency"], "photos": d["photos"],
                  "params": d["params"], "address": d["address"], "seller_name": d["seller_name"],
                  "seller_kind": d["seller_kind"], "seller_why": d["seller_why"],
-                 "created": d.get("created", ""), "category": category}
+                 "created": d.get("created", ""), "category": category,
+                 "district": d.get("district") or district_default, "tg": False}
             if admin_pw() and d.get("seller_phone"):
                 o["seller_phone"] = d["seller_phone"]  # база зашифрована — можно хранить
             sig = signature(o)
@@ -1732,7 +1747,8 @@ def main():
                 sigs[sig] = num
             card = f"{base}/o/{num}.html"
             log(f"  + #к{num} {d['title'][:70]} | {d['price']} {d['currency']} | тел: {d['seller_phone'] or '—'}")
-            if tg_allowed(cfg, o):
+            if telegram_on and tg_allowed(cfg, o):
+                o["tg"] = True
                 mid = post_to_channel(cfg, o, d["seller_phone"], card, dup)
                 if mid:
                     o["msg_id"] = mid
