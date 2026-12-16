@@ -88,6 +88,13 @@ def source_of(url):
     return None
 
 
+class Gone(RuntimeError):
+    """Страница удалена (404/410) — объявление снято."""
+
+
+LAST_URL = {}
+
+
 def fetch(url, tries=3):
     headers = {
         "User-Agent": UA,
@@ -107,10 +114,13 @@ def fetch(url, tries=3):
                 elif enc == "deflate":
                     raw = zlib.decompress(raw)
                 cs = r.headers.get_content_charset() or "utf-8"
+                LAST_URL[url] = r.geturl()
                 return raw.decode(cs, "replace")
         except urllib.error.HTTPError as e:
             last = e
-            if e.code in (403, 404, 410):
+            if e.code in (404, 410):
+                raise Gone(f"{url}: {e.code}")
+            if e.code == 403:
                 break
         except Exception as e:  # noqa
             last = e
@@ -266,9 +276,41 @@ def to_usd_text(v):
     return re.sub(r"(\d[\d\s.,]*)\s*(?:грн|uah|₴)\.?", rep, str(v), flags=re.I)
 
 
-def price_str(o):
-    p = price_usd(o)
-    return f"{fmt_price(p)} $" if p else "Цена по запросу"
+RENT_RE = re.compile(r"оренд|аренд|rent|здам|сдам", re.I)
+
+
+def is_rent(o):
+    return bool(RENT_RE.search(o.get("category") or "")) or o.get("deal") == "rent"
+
+
+def price_uah(o):
+    try:
+        v = float(str(o.get("price")).replace(" ", "").replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    if v <= 0:
+        return None
+    cur = (o.get("currency") or "").upper()
+    if cur in ("USD", "$"):
+        v *= RATES["USD"]
+    elif cur in ("EUR", "€"):
+        v *= RATES["EUR"]
+    return round(v / 50) * 50 if v >= 1000 else round(v)
+
+
+def price_view(o):
+    """(число, единица): продажа — в $, аренда — в грн/мес."""
+    if is_rent(o):
+        return price_uah(o), "грн"
+    return price_usd(o), "$"
+
+
+def price_str(o, ua=False):
+    p, unit = price_view(o)
+    if not p:
+        return "Ціна за запитом" if ua else "Цена по запросу"
+    tail = (" грн/міс" if ua else " грн/мес") if unit == "грн" else " $"
+    return f"{fmt_price(p)}{tail}"
 
 
 # --------------------------------------------------------- разбор страниц
@@ -428,9 +470,10 @@ def parse_listing(src_code, url, page):
         if m:
             d["params"]["Этаж"] = f"{m.group(1)} из {m.group(2)}"
     if d["price"] is None and src_code == "m2b":
-        m = re.search(r"(\d{1,3}(?:[ \u00a0]\d{3})+|\d{4,7})\s*\$", body_text)
+        m = re.search(r"(\d{1,3}(?:[ \u00a0]\d{3})+|\d{4,7})\s*(\$|₴|грн)", body_text)
         if m:
-            d["price"], d["currency"] = re.sub(r"\D", "", m.group(1)), "USD"
+            d["price"] = re.sub(r"\D", "", m.group(1))
+            d["currency"] = "USD" if m.group(2) == "$" else "UAH"
     if d["price"] is None:
         m = re.search(r"(\d[\d\s]{3,9})\s*(\$|usd|у\.?\s?е|грн|€)", text, re.I)
         if m:
@@ -442,6 +485,32 @@ def parse_listing(src_code, url, page):
     d["title"] = strip_tags(d["title"])[:200]
     d["description"] = strip_signature(d["description"])
     return d
+
+
+GONE_RE = re.compile(r"оголошення (?:більше )?(?:не доступне|неактивне|деактивоване)|объявление (?:больше )?(?:не доступно|неактивно|деактивировано)"
+                     r"|оголошення знято|объявление снято|об'єкт продано|объект продан|неактуальн|знято з продажу|снят с продажи", re.I)
+
+
+def page_gone(src_code, url, page):
+    """True, если объявление снято/продано (по странице)."""
+    final = LAST_URL.get(url, url)
+    if src_code == "olx":
+        if "/obyavlenie/" not in final:  # OLX перенаправил на список — объявления нет
+            return True
+        st = olx_state(page)
+        if st is not None:
+            ad = (st.get("ad") or {}).get("ad")
+            if not ad:
+                return True
+            status = str(ad.get("status") or "active").lower()
+            if status not in ("active", ""):
+                return True
+            return False
+    if src_code == "m2b":
+        return "/obj/" not in final
+    # остальные сайты: только явная надпись в заголовке страницы
+    t = re.search(r"<title>(.*?)</title>", page, re.S | re.I)
+    return bool(t and GONE_RE.search(strip_tags(t.group(1))))
 
 
 OWNER_RE = re.compile(r"від власника|от собственника|от хозяина|від господаря|власник|собственник|хозяин|без комісі|без комисси|без посредник|без посередник", re.I)
@@ -624,8 +693,10 @@ def post_to_channel(cfg, o, seller_phone, card_url, dup_of):
     send_photos(chat, o.get("photos") or [])
 
     price = price_str(o)
-    lines = [f'<b>#к{o["num"]}</b>  🏠 {e(params_line(o) or o["title"])}']
-    if price_usd(o):
+    rent = is_rent(o)
+    deal = "🔑 АРЕНДА" if rent else "🏠 ПРОДАЖА"
+    lines = [f'<b>#к{o["num"]}</b>  {deal} · {e(params_line(o) or o["title"])}  #{"аренда" if rent else "продажа"}']
+    if price_view(o)[0]:
         lines.append(f"💰 <b>{e(price)}</b>")
     if o.get("address"):
         lines.append(f'📍 {e(o["address"])}')
@@ -635,12 +706,13 @@ def post_to_channel(cfg, o, seller_phone, card_url, dup_of):
         lines.append(pl)
     lines.append("")
     sk = o.get("seller_kind")
+    verb = "Сдаёт" if rent else "Продаёт"
     if sk == "owner":
-        lines.append(f'👤 Продаёт: <b>ВЛАДЕЛЕЦ</b> ({e(o.get("seller_why"))})')
+        lines.append(f'👤 {verb}: <b>ВЛАДЕЛЕЦ</b> ({e(o.get("seller_why"))})')
     elif sk == "agent":
-        lines.append(f'🏢 Продаёт: <b>РИЕЛТОР / агентство</b> ({e(o.get("seller_why"))})')
+        lines.append(f'🏢 {verb}: <b>РИЕЛТОР / агентство</b> ({e(o.get("seller_why"))})')
     else:
-        lines.append("❔ Кто продаёт — не указано")
+        lines.append(f"❔ Кто {verb.lower()} — не указано")
     if seller_phone:
         lines.append(f'☎️ Продавец: <code>{e(seller_phone)}</code>' + (f' ({e(o.get("seller_name"))})' if o.get("seller_name") else ""))
     else:
@@ -657,8 +729,83 @@ def post_to_channel(cfg, o, seller_phone, card_url, dup_of):
     room = 4000 - len(text) - 10
     if desc and room > 200:
         text += "\n\n" + e(desc[:room] + ("…" if len(desc) > room else ""))
-    tg("sendMessage", chat_id=chat, text=text, parse_mode="HTML", disable_web_page_preview=True)
+    r = tg("sendMessage", chat_id=chat, text=text, parse_mode="HTML", disable_web_page_preview=True)
     time.sleep(4)  # чтобы Telegram не ругался на частые сообщения
+    return ((r or {}).get("result") or {}).get("message_id")
+
+
+def notify(o, text):
+    """Короткое сообщение в канал ответом на исходное объявление (если знаем его)."""
+    chat = os.environ.get("TG_CHAT_ID")
+    params = dict(chat_id=chat, text=text, parse_mode="HTML", disable_web_page_preview=True)
+    if o.get("msg_id"):
+        params["reply_parameters"] = {"message_id": o["msg_id"], "allow_sending_without_reply": True}
+    tg("sendMessage", **params)
+    time.sleep(3)
+
+
+def recheck(cfg, db):
+    """Раз в сутки перепроверяет старые объявления: снято/продано, изменилась цена."""
+    per_run = int(cfg.get("recheck_per_run", 8))
+    if per_run <= 0:
+        return
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def last(o):
+        try:
+            return datetime.datetime.fromisoformat((o.get("checked") or o.get("added") or "2000-01-01T00:00:00Z").replace("Z", "+00:00"))
+        except ValueError:
+            return datetime.datetime(2000, 1, 1, tzinfo=datetime.timezone.utc)
+    todo = [o for o in db["objects"].values()
+            if not o.get("removed") and (now - last(o)).total_seconds() > 20 * 3600]
+    todo.sort(key=last)
+    todo = todo[:per_run]
+    if not todo:
+        return
+    log(f"\n== Перепроверка старых объявлений: {len(todo)}")
+    results = []
+    for o in todo:
+        gone, d = False, None
+        try:
+            page = fetch(o["url"], tries=2)
+            gone = page_gone(o.get("source"), o["url"], page)
+            if not gone:
+                d = parse_listing(o.get("source"), o["url"], page)
+        except Gone:
+            gone = True
+        except Exception as ex:  # noqa
+            log(f"  #к{o['num']}: не открылось ({ex})")
+            continue
+        results.append((o, gone, d))
+        time.sleep(2)
+    # защита: если «снято» оказалось всё подряд — скорее всего, сайт что-то поменял, ничего не трогаем
+    if len(results) >= 5 and all(g for _, g, _ in results):
+        log("  подозрительно: все объявления «сняты» — пропускаю, проверьте сайт")
+        return
+    stamp = now_iso()
+    for o, gone, d in results:
+        o["checked"] = stamp
+        if gone:
+            o["removed"] = stamp
+            log(f"  ❌ #к{o['num']} снято")
+            notify(o, f"❌ <b>#к{o['num']}</b> снято с публикации — скорее всего, {'сдана' if is_rent(o) else 'продана'}.\n"
+                      f"<i>{e(o['title'][:120])}</i>\nНа сайте для клиентов больше не показывается.")
+            continue
+        if not d or d.get("price") in (None, ""):
+            continue
+        old_p, unit = price_view(o)
+        new_o = dict(o, price=d["price"], currency=d["currency"])
+        new_p, _ = price_view(new_o)
+        if old_p and new_p and abs(new_p - old_p) >= max(old_p * 0.01, 1):
+            hist = o.setdefault("price_history", [])
+            hist.append([stamp[:10], old_p])
+            o["price"], o["currency"] = d["price"], d["currency"]
+            diff = (new_p - old_p) / old_p * 100
+            arrow = "📉" if new_p < old_p else "📈"
+            word = "снизили" if new_p < old_p else "подняли"
+            log(f"  {arrow} #к{o['num']}: {old_p} → {new_p}")
+            notify(o, f"{arrow} <b>#к{o['num']}</b> цену {word}: {e(price_str(dict(o, price=old_p, currency='USD' if unit == '$' else 'UAH')))}"
+                      f" → <b>{e(price_str(o))}</b> ({diff:+.0f}%)\n<i>{e(o['title'][:120])}</i>")
 
 
 # ---------------------------------------------------------------- сайт
@@ -687,7 +834,8 @@ def building_floors(o):
 
 
 def floor_ok(cfg, o):
-    need = int(cfg.get("min_building_floors", 9) or 0)
+    key = "min_building_floors_rent" if is_rent(o) and "min_building_floors_rent" in cfg else "min_building_floors"
+    need = int(cfg.get(key, 9) or 0)
     if not need:
         return True
     f = building_floors(o)
@@ -704,38 +852,54 @@ def rooms_of(o):
 
 
 DEFAULT_AGENT = {
-    "site_name": "Натали Эксклюзив Недвижимость",
+    "site_name": "",
     "site_tagline": "Продаж та оренда нерухомості · Дніпро",
-    "name": "Наталья Петрова",
+    "name": "Ваше ім'я",
     "title": "Рієлтор",
-    "agency": "Натали АН Эксклюзив в Недвижимости",
-    "city": "Дніпро, Дніпропетровська обл.",
-    "avatar": "https://api.easybase.ua/media/avatar/2621.jpeg",
-    "years": "7+",
-    "deals": "696+",
-    "phones": ["+380961042566", "+380500828958"],
-    "telegram": "Nataly_AN_Exclusive",
-    "viber": "+380961042566",
-    "whatsapp": "380500828958",
-    "facebook": "https://www.facebook.com/share/1Ffuj3FaBq/",
-    "tiktok": "https://www.tiktok.com/@natali_excluziv",
-    "specialization": ["Квартири", "Будинки", "Продаж", "Оренда"],
-    "services": [
-        "Здача в оренду", "Продаж нерухомості", "Допомога в терміновому продажі або підборі об’єкта",
-        "Післяугодний супровід клієнта", "Супровід при купівлі новобудови", "Управління майном",
-        "Експерт з земельних ділянок", "Консультації щодо комерційної нерухомості", "Консультація з інвестицій",
-        "Переговори з продавцем", "Оцінка ринкової вартості", "Допомога з іпотекою", "Перевірка документів",
-        "Юридичний супровід угоди", "Експертний підбір за програмою Є-Оселя", "Підбір нерухомості під бюджет",
-    ],
+    "agency": "",
+    "city": "Дніпро",
+    "avatar": "",
+    "years": "",
+    "deals": "",
+    "phones": [],
+    "telegram": "",
+    "viber": "",
+    "whatsapp": "",
+    "facebook": "",
+    "tiktok": "",
+    "specialization": ["Квартири", "Продаж", "Оренда"],
+    "services": [],
 }
 
 
 def agent(cfg):
     a = dict(DEFAULT_AGENT)
-    a.update(cfg.get("agent") or {})
+    a.update({k: v for k, v in (cfg.get("agent") or {}).items() if v is not None})
     if cfg.get("contact_phone") and not (cfg.get("agent") or {}).get("phones"):
-        a["phones"] = [cfg["contact_phone"]] + [p for p in a["phones"] if p != cfg["contact_phone"]]
+        a["phones"] = [cfg["contact_phone"]] + list(a.get("phones") or [])
+    a["phones"] = [p for p in (a.get("phones") or []) if digits(p)]
+    if isinstance(a.get("services"), str):
+        a["services"] = [x.strip() for x in a["services"].split("\n") if x.strip()]
+    if isinstance(a.get("specialization"), str):
+        a["specialization"] = [x.strip() for x in a["specialization"].split(",") if x.strip()]
+    if not a.get("site_name"):
+        a["site_name"] = a.get("agency") or a.get("name")
     return a
+
+
+def avatar_src(a, root=""):
+    v = (a.get("avatar") or "").strip()
+    if not v:
+        return ""
+    return v if v.startswith("http") else root + pathlib.Path(v).name
+
+
+def ava_html(a, cls="ava", root=""):
+    src = avatar_src(a, root)
+    if src:
+        return f'<img class="{cls}" src="{e(src)}" alt="" referrerpolicy="no-referrer">'
+    ini = "".join(w[:1] for w in str(a.get("name") or "").split()[:2]).upper() or "★"
+    return f'<div class="{cls} ini">{e(ini)}</div>'
 
 
 def digits(p):
@@ -839,15 +1003,32 @@ footer{color:var(--mute);font-size:13px;text-align:center;padding:20px 0 34px}
 """
 
 
+CSS += """
+.ini{display:flex;align-items:center;justify-content:center;font-weight:800;font-size:40px;color:#1e3a8a;background:#dbeafe}
+.brand .ini{font-size:15px;width:38px;height:38px;border-radius:50%}
+.contact .ini{font-size:28px}
+.tabs{display:inline-flex;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px;gap:4px;margin:0 0 14px}
+.tabs button{padding:10px 20px;border-radius:10px;border:0;background:transparent;font-size:15px;font-weight:700;cursor:pointer;color:var(--mute)}
+.tabs button.on{background:var(--acc);color:#fff}
+.deal.rent{background:#7c3aed}
+.sold{background:#fef3c7;border:1px solid #fcd34d;color:#92400e;border-radius:14px;padding:14px 16px;margin-top:18px;font-weight:600}
+.pick-head{background:linear-gradient(135deg,#0f1b2d 0%,#1e3a8a 100%);color:#fff;padding:34px 0 30px}
+.pick-head h1{margin:0 0 6px;font-size:30px}.pick-head p{margin:0;opacity:.85}
+"""
+
+
 def msg_buttons(cfg, num=None, socials=False):
     a = agent(cfg)
     text = urllib.parse.quote(f"Добрий день! Цікавить об'єкт №{num}" if num else "Добрий день!")
-    b = [f'<a class="mbtn call" href="tel:+{digits(a["phones"][0])}">{icon("phone")} Зателефонувати</a>']
+    b = []
+    if a["phones"]:
+        b.append(f'<a class="mbtn call" href="tel:+{digits(a["phones"][0])}">{icon("phone")} Зателефонувати</a>')
     if a.get("telegram"):
-        b.append(f'<a class="mbtn tg" href="https://t.me/{e(a["telegram"])}?text={text}">{icon("tg")} Telegram</a>')
-    if a.get("viber"):
+        tgu = str(a["telegram"]).lstrip("@").replace("https://t.me/", "")
+        b.append(f'<a class="mbtn tg" href="https://t.me/{e(tgu)}?text={text}">{icon("tg")} Telegram</a>')
+    if a.get("viber") and digits(a["viber"]):
         b.append(f'<a class="mbtn vb" href="viber://chat?number=%2B{digits(a["viber"])}">{icon("viber")} Viber</a>')
-    if a.get("whatsapp"):
+    if a.get("whatsapp") and digits(a["whatsapp"]):
         b.append(f'<a class="mbtn wa" href="https://wa.me/{digits(a["whatsapp"])}?text={text}">{icon("wa")} WhatsApp</a>')
     if socials:
         if a.get("facebook"):
@@ -857,12 +1038,13 @@ def msg_buttons(cfg, num=None, socials=False):
     return '<div class="msg">' + "".join(b) + "</div>"
 
 
-def contact_card(cfg, num=None):
+def contact_card(cfg, num=None, root=""):
     a = agent(cfg)
     phones = " · ".join(f'<a href="tel:+{digits(p)}">{e(nice_phone(p))}</a>' for p in a["phones"])
+    sub = " · ".join(x for x in (a.get("title"), a.get("agency")) if x)
     return f"""<div class="contact">
-<img class="ava" src="{e(a["avatar"])}" alt="" referrerpolicy="no-referrer">
-<div><h3>{e(a["name"])}</h3><p>{e(a["title"])} · {e(a["agency"])}</p><p>{phones}</p></div>
+{ava_html(a, "ava", root)}
+<div><h3>{e(a["name"])}</h3><p>{e(sub)}</p><p>{phones}</p></div>
 {msg_buttons(cfg, num)}
 </div>"""
 
@@ -870,6 +1052,8 @@ def contact_card(cfg, num=None):
 def page_shell(cfg, title, body, desc="", image="", root=""):
     a = agent(cfg)
     og = f'<meta property="og:image" content="{e(image)}">' if image else ""
+    call = (f'<a class="call" href="tel:+{digits(a["phones"][0])}">{icon("phone", 16)} {e(nice_phone(a["phones"][0]))}</a>'
+            if a["phones"] else "")
     return f"""<!doctype html><html lang="uk"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
@@ -877,9 +1061,9 @@ def page_shell(cfg, title, body, desc="", image="", root=""):
 <meta property="og:description" content="{e(desc[:200])}">{og}
 <style>{CSS}</style></head><body>
 <header class="top"><div class="wrap">
-<a class="brand" href="{root}index.html"><img src="{e(a["avatar"])}" alt="" referrerpolicy="no-referrer"><span>{e(a["site_name"])}<small>{e(a["site_tagline"])}</small></span></a>
+<a class="brand" href="{root}index.html">{ava_html(a, "", root)}<span>{e(a["site_name"])}<small>{e(a["site_tagline"])}</small></span></a>
 <nav class="nav"><a href="{root}index.html#about">Про мене</a><a href="{root}index.html#objects">Об'єкти</a><a href="{root}index.html#contact">Контакти</a></nav>
-<a class="call" href="tel:+{digits(a["phones"][0])}">{icon("phone", 16)} {e(nice_phone(a["phones"][0]))}</a>
+{call}
 </div></header>
 {body}
 <footer>© {datetime.date.today().year} {e(a["site_name"])} · {e(a["name"])} · {e(a["site_tagline"])}</footer>
@@ -893,16 +1077,11 @@ def card_chips(o):
     if r:
         out.append(f"{r} кімн.")
     for k, v in p.items():
-        if "площ" in k.lower():
+        if "площ" in k.lower() and not re.search(r"кухн|жил", k, re.I):
             v = str(v)
             out.append(v if "м" in v else v + " м²")
             break
-    fl, tot = None, building_floors(o)
-    for k, v in p.items():
-        if re.search(r"этаж|поверх", k, re.I) and not re.search(r"поверховість|этажность|этажей|поверхів", k, re.I):
-            m = re.search(r"\d{1,2}", str(v))
-            fl = m.group(0) if m else None
-            break
+    fl, tot = floor_of(o), building_floors(o)
     if fl and tot:
         out.append(f"поверх {fl}/{tot}")
     elif fl:
@@ -914,40 +1093,6 @@ def card_chips(o):
             out.append(str(v))
             break
     return out
-
-
-def build_card(cfg, o):
-    price = price_str(o).replace("Цена по запросу", "Ціна за запитом")
-    imgs = "".join(f'<img src="{e(u)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility=&quot;hidden&quot;">' for u in o.get("photos") or [])
-    ua = {"Комнат": "Кімнат", "Площадь": "Площа", "Этаж": "Поверх"}
-    params = "".join(f'<div class="pr"><span>{e(ua.get(k, k))}</span><b>{e(to_usd_text(v).replace(" из ", " з "))}</b></div>'
-                     for k, v in (o.get("params") or {}).items())
-    desc = to_usd_text(hide_contacts(strip_signature(o.get("description") or "")))
-    chips = "".join(f'<span class="chip">{e(c)}</span>' for c in card_chips(o))
-    body = f"""<div class="wrap">
-{f'<div class="gal">{imgs}</div>' if imgs else ''}
-<div class="obj">
-<div>
- <div class="panel">
-  <span class="big-no">Об'єкт №{o["num"]}</span> <span class="chip">Продаж</span>
-  <h1 style="font-size:26px;line-height:1.25;margin:12px 0 6px">{e(o["title"])}</h1>
-  {f'<div class="addr">{icon("pin", 16)} {e(o["address"])}</div>' if o.get("address") else ''}
-  <div class="chips">{chips}</div>
-  {f'<div class="params">{params}</div>' if params else ''}
- </div>
- {f'<div class="panel" style="margin-top:16px"><h2>Опис</h2><div class="desc">{e(desc)}</div></div>' if desc else ''}
-</div>
-<aside class="side panel">
- <div class="price">{e(price)}</div>
- <p class="note">Щоб домовитися про перегляд, зателефонуйте або напишіть і назвіть номер об'єкта <b>№{o["num"]}</b>.</p>
- {msg_buttons(cfg, o["num"])}
-</aside>
-</div>
-<div id="contact">{contact_card(cfg, o["num"])}</div>
-<p style="text-align:center"><a href="../index.html#objects">← Усі об'єкти</a></p>
-</div>"""
-    title = f'№{o["num"]} · {params_line(o) or o["title"]} · {price}'
-    return page_shell(cfg, title, body, desc, (o.get("photos") or [""])[0], root="../")
 
 
 def area_of(o):
@@ -968,44 +1113,133 @@ def floor_of(o):
     return None
 
 
-def build_index(cfg, objs):
-    a = agent(cfg)
+def build_card(cfg, o):
+    rent = is_rent(o)
+    price = price_str(o, ua=True)
+    imgs = "".join(f'<img src="{e(u)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility=&quot;hidden&quot;">'
+                   for u in o.get("photos") or [])
+    ua = {"Комнат": "Кімнат", "Площадь": "Площа", "Этаж": "Поверх"}
+    params = "".join(f'<div class="pr"><span>{e(ua.get(k, k))}</span><b>{e(to_usd_text(v).replace(" из ", " з ") if not rent else str(v).replace(" из ", " з "))}</b></div>'
+                     for k, v in (o.get("params") or {}).items())
+    desc = hide_contacts(strip_signature(o.get("description") or ""))
+    if not rent:
+        desc = to_usd_text(desc)
+    chips = "".join(f'<span class="chip">{e(c)}</span>' for c in card_chips(o))
+    sold = ""
+    if o.get("removed"):
+        sold = (f'<div class="sold">Цей об\'єкт уже {"здано" if rent else "продано"}. '
+                f'Зателефонуйте — підберу схожі варіанти.</div>')
+    body = f"""<div class="wrap">
+{sold}
+{f'<div class="gal">{imgs}</div>' if imgs else ''}
+<div class="obj">
+<div>
+ <div class="panel">
+  <span class="big-no">Об'єкт №{o["num"]}</span> <span class="chip">{"Оренда" if rent else "Продаж"}</span>
+  <h1 style="font-size:26px;line-height:1.25;margin:12px 0 6px">{e(o["title"])}</h1>
+  {f'<div class="addr">{icon("pin", 16)} {e(o["address"])}</div>' if o.get("address") else ''}
+  <div class="chips">{chips}</div>
+  {f'<div class="params">{params}</div>' if params else ''}
+ </div>
+ {f'<div class="panel" style="margin-top:16px"><h2>Опис</h2><div class="desc">{e(desc)}</div></div>' if desc else ''}
+</div>
+<aside class="side panel">
+ <div class="price">{e(price)}</div>
+ <p class="note">Щоб домовитися про перегляд, зателефонуйте або напишіть і назвіть номер об'єкта <b>№{o["num"]}</b>.</p>
+ {msg_buttons(cfg, o["num"])}
+</aside>
+</div>
+<div id="contact">{contact_card(cfg, o["num"], root="../")}</div>
+<p style="text-align:center"><a href="../index.html#objects">← Усі об'єкти</a></p>
+</div>"""
+    title = f'№{o["num"]} · {params_line(o) or o["title"]} · {price}'
+    return page_shell(cfg, title, body, desc, (o.get("photos") or [""])[0], root="../")
+
+
+def public_items(objs):
     items = []
     for o in sorted(objs, key=lambda x: -x["num"]):
+        p, unit = price_view(o)
         items.append({
             "n": o["num"], "t": o["title"][:90], "a": o.get("address", ""),
-            "p": price_usd(o), "i": (o.get("photos") or [""])[0],
-            "r": rooms_of(o), "c": card_chips(o), "f": building_floors(o),
-            "s": area_of(o), "l": floor_of(o), "d": o.get("added", ""),
+            "p": p, "u": unit, "dl": "r" if is_rent(o) else "s",
+            "i": (o.get("photos") or [""])[0], "r": rooms_of(o), "c": card_chips(o),
+            "f": building_floors(o), "s": area_of(o), "l": floor_of(o),
         })
-    data = json.dumps(items, ensure_ascii=False).replace("</", "<\\/")
+    return items
+
+
+# общий JS: карточка квартиры для сайта клиентов и подборки
+CARD_JS = r"""
+const fmt=v=>Number(v).toLocaleString('uk-UA');
+const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function card(o,base){base=base||'';const pr=o.p?(fmt(o.p)+(o.u==='грн'?' грн/міс':' $')):'Ціна за запитом';
+const pm=o.p&&o.s&&o.u==='$'?`<div class="note">${fmt(Math.round(o.p/o.s))} $/м²</div>`:'';
+return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Оренда':'Продаж'}</span><span class="no">№${o.n}</span></div><div class="ib"><div class="price">${pr}</div>${pm}<div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div><div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div></div></a>`}
+"""
+
+INDEX_JS = r"""
+const $=id=>document.getElementById(id);let lim=24;const R=new Set();let DL='s';
+const F=['mn','mx','sn','sx','ln','lx','fb','q','so'],C=['nf','nl'];
+const num=id=>+$(id).value||0;
+const hasS=D.some(o=>o.dl==='s'),hasR=D.some(o=>o.dl==='r');
+if(!(hasS&&hasR))$('tabs').style.display='none';if(!hasS)DL='r';
+function setDL(v){DL=v;document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.dl===v));$('pl').firstChild.textContent=v==='r'?'Ціна, грн/міс':'Ціна, $';}
+function save(){const p=new URLSearchParams();if(hasS&&hasR&&DL==='r')p.set('dl','r');F.forEach(k=>{if($(k).value&&!(k==='so'&&$(k).value==='new'))p.set(k,$(k).value)});C.forEach(k=>{if($(k).checked)p.set(k,1)});if(R.size)p.set('r',[...R].join(','));history.replaceState(null,'',p.toString()?'#'+p:location.pathname);}
+function load(){const p=new URLSearchParams(location.hash.slice(1));if(p.get('dl')==='r'&&hasR)DL='r';F.forEach(k=>{if(p.get(k))$(k).value=p.get(k)});C.forEach(k=>{$(k).checked=!!p.get(k)});(p.get('r')||'').split(',').filter(Boolean).forEach(r=>R.add(r));document.querySelectorAll('#rooms button').forEach(b=>b.classList.toggle('on',R.has(b.dataset.r)));setDL(DL);}
+function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked;
+let L=D.filter(o=>o.dl===DL&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
+ &&(!mn||(o.p&&o.p>=mn))&&(!mx||(o.p&&o.p<=mx))&&(!sn||(o.s&&o.s>=sn))&&(!sx||(o.s&&o.s<=sx))
+ &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
+ &&(!s||(('№'+o.n+' '+o.n+' '+o.t+' '+o.a+' '+o.c.join(' ')).toLowerCase().includes(s))));
+const so=$('so').value,big=1e12,pm=o=>o.p&&o.s?o.p/o.s:big;
+L.sort({new:(a,b)=>b.n-a.n,pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a.p||0),m2:(a,b)=>pm(a)-pm(b),sd:(a,b)=>(b.s||0)-(a.s||0),sa:(a,b)=>(a.s||big)-(b.s||big)}[so]);
+$('cnt').textContent=L.length+' з '+D.filter(o=>o.dl===DL).length;
+$('g').innerHTML=L.slice(0,lim).map(o=>card(o)).join('')||'<p class="note">Нічого не знайдено — спробуйте змінити фільтри</p>';
+$('more').style.display=L.length>lim?'inline-block':'none';save();}
+F.concat(C).forEach(x=>$(x).addEventListener('input',()=>{lim=24;draw();}));
+document.querySelectorAll('#rooms button').forEach(b=>b.onclick=()=>{const r=b.dataset.r;R.has(r)?R.delete(r):R.add(r);b.classList.toggle('on');lim=24;draw();});
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{setDL(b.dataset.dl);$('mn').value='';$('mx').value='';lim=24;draw();});
+$('rs').onclick=()=>{F.forEach(k=>$(k).value=k==='so'?'new':'');C.forEach(k=>$(k).checked=false);R.clear();document.querySelectorAll('#rooms button').forEach(b=>b.classList.remove('on'));lim=24;draw();};
+$('more').onclick=()=>{lim+=24;draw();};load();draw();
+"""
+
+
+def build_index(cfg, objs):
+    a = agent(cfg)
+    data = json.dumps(public_items(objs), ensure_ascii=False).replace("</", "<\\/")
     tags = "".join(f'<span class="tag">{e(t)}</span>' for t in a["specialization"])
     svcs = "".join(f'<div class="svc">{icon("check")}<span>{e(s)}</span></div>' for s in a["services"])
+    stats = []
+    if a.get("years"):
+        stats.append(f'<div class="stat"><b>{e(a["years"])}</b><span>Років досвіду</span></div>')
+    if a.get("deals"):
+        stats.append(f'<div class="stat"><b>{e(a["deals"])}</b><span>Успішних угод</span></div>')
+    stats.append(f'<div class="stat"><b>{len(objs)}</b><span>Об\'єктів зараз</span></div>')
+    meta = "".join(f"<span>{x}</span>" for x in (
+        f'{icon("pin", 16)} {e(a["city"])}' if a.get("city") else "", e(a.get("agency") or "")) if x)
     body = f"""<div class="hero"><div class="wrap">
 <div class="sitename">{e(a["site_name"])} · {e(a["site_tagline"])}</div>
 <div class="prof">
- <img class="ava" src="{e(a["avatar"])}" alt="" referrerpolicy="no-referrer">
+ {ava_html(a)}
  <div>
   <h1>{e(a["name"])}</h1>
   <div class="role">{e(a["title"])}</div>
   <span class="badge-on">Активна</span>
-  <div class="meta"><span>{icon("pin", 16)} {e(a["city"])}</span><span>{e(a["agency"])}</span></div>
+  <div class="meta">{meta}</div>
  </div>
 </div></div></div>
 <div class="wrap">
-<div class="stats">
- <div class="stat"><b>{e(a["years"])}</b><span>Років досвіду</span></div>
- <div class="stat"><b>{e(a["deals"])}</b><span>Успішних угод</span></div>
- <div class="stat"><b>{len(objs)}</b><span>Об'єктів зараз</span></div>
-</div>
-<section id="about"><h2>Спеціалізація</h2><div class="tags">{tags}</div></section>
-<section><h2>Послуги</h2><div class="services">{svcs}</div></section>
+<div class="stats" style="grid-template-columns:repeat({len(stats)},1fr)">{"".join(stats)}</div>
+{f'<section id="about"><h2>Спеціалізація</h2><div class="tags">{tags}</div></section>' if tags else '<div id="about"></div>'}
+{f'<section><h2>Послуги</h2><div class="services">{svcs}</div></section>' if svcs else ''}
 <section><h2>Зв'язатися</h2>{msg_buttons(cfg, socials=True)}</section>
 <section id="objects"><h2>Актуальні об'єкти <span class="note" id="cnt"></span></h2>
+<div class="tabs" id="tabs"><button data-dl="s" class="on">Продаж</button><button data-dl="r">Оренда</button></div>
 <div class="fbox">
  <div class="rooms" id="rooms"><b>Кімнат:</b><button data-r="1">1</button><button data-r="2">2</button><button data-r="3">3</button><button data-r="4">4+</button></div>
  <div class="frow">
-  <label>Ціна, $<span><input id="mn" type="number" inputmode="numeric" placeholder="від"><input id="mx" type="number" inputmode="numeric" placeholder="до"></span></label>
+  <label id="pl">Ціна, $<span><input id="mn" type="number" inputmode="numeric" placeholder="від"><input id="mx" type="number" inputmode="numeric" placeholder="до"></span></label>
   <label>Площа, м²<span><input id="sn" type="number" inputmode="numeric" placeholder="від"><input id="sx" type="number" inputmode="numeric" placeholder="до"></span></label>
   <label>Поверх<span><input id="ln" type="number" inputmode="numeric" placeholder="від"><input id="lx" type="number" inputmode="numeric" placeholder="до"></span></label>
   <label>Поверховість<span><select id="fb"><option value="">будь-яка</option><option value="9">від 9</option><option value="12">від 12</option><option value="16">від 16</option></select></span></label>
@@ -1023,50 +1257,59 @@ def build_index(cfg, objs):
 </section>
 <div id="contact">{contact_card(cfg)}</div>
 </div>
-<script>
-const D={data};
-const $=id=>document.getElementById(id);let lim=24;const R=new Set();
-const F=['mn','mx','sn','sx','ln','lx','fb','q','so'],C=['nf','nl'];
-const f=v=>Number(v).toLocaleString('uk-UA');
-const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
-const num=id=>+$(id).value||0;
-function save(){{const p=new URLSearchParams();F.forEach(k=>{{if($(k).value&&!(k==='so'&&$(k).value==='new'))p.set(k,$(k).value)}});C.forEach(k=>{{if($(k).checked)p.set(k,1)}});if(R.size)p.set('r',[...R].join(','));history.replaceState(null,'',p.toString()?'#'+p:location.pathname);}}
-function load(){{const p=new URLSearchParams(location.hash.slice(1));F.forEach(k=>{{if(p.get(k))$(k).value=p.get(k)}});C.forEach(k=>{{$(k).checked=!!p.get(k)}});(p.get('r')||'').split(',').filter(Boolean).forEach(r=>R.add(r));document.querySelectorAll('#rooms button').forEach(b=>b.classList.toggle('on',R.has(b.dataset.r)));}}
-function draw(){{const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked;
-let L=D.filter(o=>(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
- &&(!mn||(o.p&&o.p>=mn))&&(!mx||(o.p&&o.p<=mx))
- &&(!sn||(o.s&&o.s>=sn))&&(!sx||(o.s&&o.s<=sx))
- &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))
- &&(!fb||(o.f&&o.f>=fb))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
- &&(!s||(('№'+o.n+' '+o.n+' '+o.t+' '+o.a+' '+o.c.join(' ')).toLowerCase().includes(s))));
-const so=$('so').value,big=1e12,pm=o=>o.p&&o.s?o.p/o.s:big;
-const cmp={{new:(a,b)=>b.n-a.n,pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a.p||0),m2:(a,b)=>pm(a)-pm(b),sd:(a,b)=>(b.s||0)-(a.s||0),sa:(a,b)=>(a.s||big)-(b.s||big)}}[so];
-L.sort(cmp);
-$('cnt').textContent=L.length+' з '+D.length;
-$('g').innerHTML=L.slice(0,lim).map(o=>`<a class="item" href="o/${{o.n}}.html"><div class="ph">${{o.i?`<img src="${{esc(o.i)}}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility=&quot;hidden&quot;">`:''}}<span class="deal">Продаж</span><span class="no">№${{o.n}}</span></div><div class="ib"><div class="price">${{o.p?f(o.p)+' $':'Ціна за запитом'}}</div>${{o.p&&o.s?`<div class="note">${{f(Math.round(o.p/o.s))}} $/м²</div>`:''}}<div class="ttl">${{esc(o.t)}}</div><div class="addr">${{esc(o.a)}}</div><div class="chips">${{o.c.map(c=>`<span class="chip">${{esc(c)}}</span>`).join('')}}</div></div></a>`).join('')||'<p class="note">Нічого не знайдено — спробуйте змінити фільтри</p>';
-$('more').style.display=L.length>lim?'inline-block':'none';save();}}
-F.concat(C).forEach(x=>$(x).addEventListener('input',()=>{{lim=24;draw();}}));
-document.querySelectorAll('#rooms button').forEach(b=>b.onclick=()=>{{const r=b.dataset.r;R.has(r)?R.delete(r):R.add(r);b.classList.toggle('on');lim=24;draw();}});
-$('rs').onclick=()=>{{F.forEach(k=>$(k).value=k==='so'?'new':'');C.forEach(k=>$(k).checked=false);R.clear();document.querySelectorAll('#rooms button').forEach(b=>b.classList.remove('on'));lim=24;draw();}};
-$('more').onclick=()=>{{lim+=24;draw();}};load();draw();
-</script>"""
+<script>const D=__DATA__;__CARD__ __INDEX__</script>"""
+    body = body.replace("__DATA__", data).replace("__CARD__", CARD_JS).replace("__INDEX__", INDEX_JS)
     return page_shell(cfg, f'{a["site_name"]} — {a["site_tagline"]}', body,
-                      f'{a["title"]} {a["name"]}. Актуальні квартири на продаж.', a["avatar"])
+                      f'{a["title"]} {a["name"]}. Актуальні квартири.', avatar_src(a))
 
+
+PICK_JS = r"""
+const p=new URLSearchParams(location.hash.slice(1));
+const ids=(p.get('ids')||'').split(',').map(x=>+x).filter(Boolean);const who=(p.get('n')||'').trim();
+document.getElementById('ttl').textContent=who?(who+', підбірка квартир для вас'):'Підбірка квартир для вас';
+const L=ids.map(n=>D.find(o=>o.n===n)).filter(Boolean);
+const w=n=>(n%10===1&&n%100!==11)?"об'єкт":(n%10>=2&&n%10<=4&&(n%100<10||n%100>=20))?"об'єкти":"об'єктів";
+document.getElementById('sub').textContent=L.length?('Обрано '+L.length+' '+w(L.length)):'';
+document.getElementById('g').innerHTML=L.map(o=>card(o)).join('')||'<p class="note">Ці об\'єкти вже продані або здані. Зателефонуйте — підберу нові варіанти.</p>';
+if(L.length&&L.length<ids.length)document.getElementById('miss').style.display='block';
+"""
+
+
+def build_podborka(cfg, objs):
+    a = agent(cfg)
+    data = json.dumps(public_items(objs), ensure_ascii=False).replace("</", "<\\/")
+    body = f"""<div class="pick-head"><div class="wrap"><h1 id="ttl">Підбірка квартир</h1><p id="sub"></p></div></div>
+<div class="wrap" style="padding-top:22px">
+<p class="note">Щоб домовитися про перегляд, назвіть номер об'єкта.</p>
+<div class="grid" id="g"></div>
+<p class="note" id="miss" style="display:none">Частину об'єктів з підбірки вже продано або здано.</p>
+<div id="contact">{contact_card(cfg)}</div>
+<p style="text-align:center"><a href="index.html#objects">Усі об'єкти →</a></p>
+</div>
+<script>const D=__DATA__;__CARD__ __PICK__</script>"""
+    body = body.replace("__DATA__", data).replace("__CARD__", CARD_JS).replace("__PICK__", PICK_JS)
+    return page_shell(cfg, f'Підбірка · {a["site_name"]}', body, "Квартири, підібрані для вас", avatar_src(a))
 
 
 def build_site(cfg, db):
     (DOCS / "o").mkdir(parents=True, exist_ok=True)
     (DOCS / ".nojekyll").write_text("")
-    objs = [o for o in db["objects"].values() if floor_ok(cfg, o)]
-    keep = {f'{o["num"]}.html' for o in objs}
-    for f in (DOCS / "o").glob("*.html"):  # убираем старые/отфильтрованные страницы
+    a = agent(cfg)
+    av = (a.get("avatar") or "").strip()
+    if av and not av.startswith("http") and (ROOT / av).exists():  # своё фото, загруженное в хранилище
+        import shutil
+        shutil.copyfile(ROOT / av, DOCS / pathlib.Path(av).name)
+    shown = [o for o in db["objects"].values() if floor_ok(cfg, o)]
+    active = [o for o in shown if not o.get("removed")]
+    keep = {f'{o["num"]}.html' for o in shown}
+    for f in (DOCS / "o").glob("*.html"):  # убираем страницы отфильтрованных объявлений
         if f.name not in keep:
             f.unlink()
-    for o in objs:
+    for o in shown:  # у проданных страница остаётся, но с пометкой «продано»
         (DOCS / "o" / f'{o["num"]}.html').write_text(build_card(cfg, o), "utf-8")
-    (DOCS / "index.html").write_text(build_index(cfg, objs), "utf-8")
-    log(f"Сайт: {len(objs)} карточек")
+    (DOCS / "index.html").write_text(build_index(cfg, active), "utf-8")
+    (DOCS / "podborka.html").write_text(build_podborka(cfg, active), "utf-8")
+    log(f"Сайт: {len(active)} активных, {len(shown) - len(active)} снятых")
 
 
 def site_url(cfg):
@@ -1190,22 +1433,25 @@ def build_admin(cfg, db, base):
     for o in db["objects"].values():
         if not floor_ok(cfg, o):
             continue
+        p, unit = price_view(o)
         items.append({
-            "n": o["num"], "t": o["title"], "a": o.get("address", ""), "p": price_usd(o),
+            "n": o["num"], "t": o["title"], "a": o.get("address", ""), "p": p, "un": unit,
+            "dl": "r" if is_rent(o) else "s",
             "i": (o.get("photos") or [""])[0], "r": rooms_of(o), "c": card_chips(o),
             "f": building_floors(o), "s": area_of(o), "l": floor_of(o),
-            "d": o.get("added", ""), "cr": o.get("created", ""), "u": o.get("url", ""),
+            "d": o.get("added", ""), "cr": o.get("created", ""), "url": o.get("url", ""),
             "src": o.get("source_name", ""), "k": o.get("seller_kind") or "", "w": o.get("seller_why", ""),
             "ph": o.get("seller_phone") or "", "sn": o.get("seller_name", ""),
-            "cat": o.get("category") or "Квартири", "cl": f'{base}/o/{o["num"]}.html',
+            "rm": o.get("removed") or "", "hs": o.get("price_history") or [],
+            "cl": f'{base}/o/{o["num"]}.html',
         })
     items.sort(key=lambda x: -x["n"])
     write_encrypted(data_file, items, pw)
     a = agent(cfg)
     html_page = ADMIN_HTML.replace("__CSS__", CSS).replace("__NAME__", e(a["name"])) \
-        .replace("__PUBLIC__", "index.html")
+        .replace("__BASE__", base)
     page.write_text(html_page, "utf-8")
-    log(f"База мамы: {len(items)} объектов (зашифровано)")
+    log(f"Закрытая база: {len(items)} объектов (зашифровано)")
 
 
 ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
@@ -1215,21 +1461,28 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <style>__CSS__
 .lock{max-width:380px;margin:12vh auto;background:#fff;border-radius:20px;padding:28px;box-shadow:0 10px 40px rgba(15,27,45,.1);text-align:center}
 .lock input{width:100%;padding:13px;border-radius:12px;border:1px solid var(--line);font-size:16px;margin:14px 0}
-.lock button,.btn{padding:12px 18px;border-radius:12px;border:0;background:var(--acc);color:#fff;font-weight:700;font-size:15px;cursor:pointer}
+.lock button{padding:12px 18px;border-radius:12px;border:0;background:var(--acc);color:#fff;font-weight:700;font-size:15px;cursor:pointer}
 .err{color:#dc2626;font-size:14px;min-height:20px}
 .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0 12px}
 .bar h1{margin:0;font-size:24px;margin-right:auto}
 .kd{display:inline-flex;gap:4px;align-items:center;font-size:12px;font-weight:700;padding:3px 8px;border-radius:8px}
 .kd.owner{background:#dcfce7;color:#166534}.kd.agent{background:#fee2e2;color:#991b1b}.kd.none{background:#f1f5f9;color:#475569}
+.kd.rm{background:#fef3c7;color:#92400e}.kd.down{background:#dcfce7;color:#166534}.kd.up{background:#fee2e2;color:#991b1b}
 .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
 .acts a,.acts button{flex:1 1 auto;text-align:center;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px;font-weight:600;cursor:pointer;color:var(--ink)}
 .acts .pri{background:var(--acc);border-color:var(--acc);color:#fff}
 .acts a:last-child{flex:0 0 46px}
-.item{cursor:default}.item:hover{transform:none}
+.item{cursor:default}.item:hover{transform:none}.item.isrm{opacity:.6}
+.item.sel{outline:3px solid var(--acc);outline-offset:-3px}
+.pick{position:absolute;left:12px;bottom:12px;background:#fff;border-radius:10px;padding:6px 10px;font-weight:700;font-size:13px;display:flex;gap:6px;align-items:center;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.15)}
+.pick input{width:18px;height:18px;margin:0}
 .when{font-size:12px;color:var(--mute);margin-top:6px}.fresh{color:#16a34a;font-weight:700}
-.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0f1b2d;color:#fff;padding:12px 18px;border-radius:12px;font-weight:600;display:none;z-index:50}
-.seg{display:flex;gap:6px;flex-wrap:wrap}.seg button{padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:#fff;font-weight:600;cursor:pointer;font-size:14px}
-.seg button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#0f1b2d;color:#fff;padding:12px 18px;border-radius:12px;font-weight:600;display:none;z-index:60}
+.selbar{position:fixed;left:0;right:0;bottom:0;background:#0f1b2d;color:#fff;padding:12px 16px;display:none;z-index:50;box-shadow:0 -6px 30px rgba(0,0,0,.2)}
+.selbar .wrap{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.selbar input{padding:10px 12px;border-radius:10px;border:0;font-size:15px;flex:1 1 160px;min-width:0}
+.selbar button{padding:10px 14px;border-radius:10px;border:0;font-weight:700;font-size:14px;cursor:pointer}
+.selbar .go{background:#22c55e;color:#fff}.selbar .cl{background:#334155;color:#fff}
 </style></head><body>
 <div id="login" class="lock">
  <h2 style="display:block">🔒 База квартир</h2>
@@ -1238,14 +1491,15 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
  <div class="err" id="err"></div>
  <button id="go">Войти</button>
 </div>
-<div id="app" style="display:none"><div class="wrap">
+<div id="app" style="display:none"><div class="wrap" style="padding-bottom:90px">
  <div class="bar"><h1>База квартир <span class="note" id="cnt"></span></h1>
-  <a class="rs" href="__PUBLIC__" target="_blank">Сайт для клиентов ↗</a>
+  <a class="rs" href="index.html" target="_blank">Сайт для клиентов ↗</a>
   <button class="rs" id="out">Выйти</button></div>
+ <div class="tabs" id="tabs"><button data-dl="" class="on">Все</button><button data-dl="s">Продажа</button><button data-dl="r">Аренда</button></div>
  <div class="fbox">
   <div class="rooms" id="rooms"><b>Комнат:</b><button data-r="1">1</button><button data-r="2">2</button><button data-r="3">3</button><button data-r="4">4+</button></div>
   <div class="frow">
-   <label>Цена, $<span><input id="mn" type="number" inputmode="numeric" placeholder="от"><input id="mx" type="number" inputmode="numeric" placeholder="до"></span></label>
+   <label id="pl">Цена<span><input id="mn" type="number" inputmode="numeric" placeholder="от"><input id="mx" type="number" inputmode="numeric" placeholder="до"></span></label>
    <label>Площадь, м²<span><input id="sn" type="number" inputmode="numeric" placeholder="от"><input id="sx" type="number" inputmode="numeric" placeholder="до"></span></label>
    <label>Этаж<span><input id="ln" type="number" inputmode="numeric" placeholder="от"><input id="lx" type="number" inputmode="numeric" placeholder="до"></span></label>
    <label>Этажность<span><select id="fb"><option value="">любая</option><option value="9">от 9</option><option value="12">от 12</option><option value="16">от 16</option></select></span></label>
@@ -1254,7 +1508,7 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
    <label>Кто продаёт<span><select id="kk"><option value="">все</option><option value="owner">👤 владелец</option><option value="agent">🏢 риелтор</option><option value="none">❔ не указано</option></select></span></label>
    <label>Источник<span><select id="sr"><option value="">все</option></select></span></label>
    <label>Добавлено<span><select id="pd"><option value="">за всё время</option><option value="1">последний час</option><option value="24">за сутки</option><option value="72">за 3 дня</option><option value="168">за неделю</option></select></span></label>
-   <label>Категория<span><select id="ct"><option value="">все</option></select></span></label>
+   <label>Статус<span><select id="st"><option value="">актуальные</option><option value="down">📉 цена снижена</option><option value="rm">❌ снятые</option><option value="all">все</option></select></span></label>
   </div>
   <div class="frow">
    <label class="ck"><input type="checkbox" id="nf"> Не первый</label>
@@ -1264,18 +1518,28 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
    <button id="rs" class="rs">Сбросить</button>
   </div>
  </div>
+ <p class="note">☑️ Отметьте квартиры галочкой «В подборку» — внизу появится кнопка, чтобы отправить их клиенту одной ссылкой.</p>
  <div class="grid" id="g"></div>
  <p style="text-align:center"><button id="more" class="rs" style="display:none">Показать ещё</button></p>
 </div></div>
+<div class="selbar" id="selbar"><div class="wrap">
+ <b id="selc"></b>
+ <input id="who" placeholder="Имя клиента (необязательно)">
+ <button class="go" id="mk">📋 Скопировать ссылку на подборку</button>
+ <button class="cl" id="clr">Очистить</button>
+</div></div>
 <div class="toast" id="toast"></div>
 <script>
-const $=id=>document.getElementById(id);let D=[],lim=30;const R=new Set();
-const F=['mn','mx','sn','sx','ln','lx','fb','kk','sr','pd','ct','q','so'],C=['nf','nl'];
+const BASE='__BASE__';
+const $=id=>document.getElementById(id);let D=[],lim=30,DL='';const R=new Set();
+const F=['mn','mx','sn','sx','ln','lx','fb','kk','sr','pd','st','q','so'],C=['nf','nl'];
 const fmt=v=>Number(v).toLocaleString('ru-RU');
 const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=id=>+$(id).value||0;
 const st={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}},del:k=>{try{localStorage.removeItem(k)}catch(e){}}};
-function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',1800);}
+let SEL=new Set(JSON.parse(st.get('kvsel')||'[]'));
+function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',2000);}
+async function copy(t,msg){try{await navigator.clipboard.writeText(t);toast(msg)}catch(e){prompt('Скопируйте ссылку:',t)}}
 const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 async function hk(raw){return crypto.subtle.importKey('raw',raw,{name:'HMAC',hash:'SHA-256'},false,['sign'])}
 async function decrypt(blob,pw){
@@ -1303,36 +1567,48 @@ async function open(pw){
 }
 function ago(iso){if(!iso)return'';const m=Math.round((Date.now()-Date.parse(iso))/60000);if(isNaN(m))return'';return m<60?m+' мин назад':m<2880?Math.round(m/60)+' ч назад':Math.round(m/1440)+' дн назад'}
 function fill(id,vals){const s=$(id);[...new Set(vals.filter(Boolean))].sort().forEach(v=>{const o=document.createElement('option');o.value=o.textContent=v;s.appendChild(o)});}
-function save(){const p=new URLSearchParams();F.forEach(k=>{if($(k).value&&!(k==='so'&&$(k).value==='new'))p.set(k,$(k).value)});C.forEach(k=>{if($(k).checked)p.set(k,1)});if(R.size)p.set('r',[...R].join(','));history.replaceState(null,'',p.toString()?'#'+p:location.pathname);}
-function load(){const p=new URLSearchParams(location.hash.slice(1));F.forEach(k=>{if(p.get(k))$(k).value=p.get(k)});C.forEach(k=>{$(k).checked=!!p.get(k)});(p.get('r')||'').split(',').filter(Boolean).forEach(r=>R.add(r));document.querySelectorAll('#rooms button').forEach(b=>b.classList.toggle('on',R.has(b.dataset.r)));}
+function setDL(v){DL=v;document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.dl===v));$('pl').firstChild.textContent=v==='r'?'Цена, грн/мес':v==='s'?'Цена, $':'Цена';}
+function save(){const p=new URLSearchParams();if(DL)p.set('dl',DL);F.forEach(k=>{if($(k).value&&!(k==='so'&&$(k).value==='new'))p.set(k,$(k).value)});C.forEach(k=>{if($(k).checked)p.set(k,1)});if(R.size)p.set('r',[...R].join(','));history.replaceState(null,'',p.toString()?'#'+p:location.pathname);}
+function load(){const p=new URLSearchParams(location.hash.slice(1));setDL(p.get('dl')||'');F.forEach(k=>{if(p.get(k))$(k).value=p.get(k)});C.forEach(k=>{$(k).checked=!!p.get(k)});(p.get('r')||'').split(',').filter(Boolean).forEach(r=>R.add(r));document.querySelectorAll('#rooms button').forEach(b=>b.classList.toggle('on',R.has(b.dataset.r)));}
 const KD={owner:'<span class="kd owner">👤 Владелец</span>',agent:'<span class="kd agent">🏢 Риелтор</span>','':'<span class="kd none">❔ не указано</span>'};
-function card(o){const pm=o.p&&o.s?fmt(Math.round(o.p/o.s))+' $/м²':'';const fresh=o.cr&&(Date.now()-Date.parse(o.cr))<7200000;
-return `<div class="item"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal">${esc(o.src)}</span><span class="no">#к${o.n}</span></div>
-<div class="ib"><div class="price">${o.p?fmt(o.p)+' $':'Цена ?'}</div>${pm?`<div class="note">${pm}</div>`:''}
+const unit=o=>o.un==='грн'?' грн/мес':' $';
+function hist(o){if(!o.hs||!o.hs.length)return'';const first=o.hs[0][1];if(!o.p||!first)return'';const d=Math.round((o.p-first)/first*100);
+ return d<0?`<span class="kd down">📉 было ${fmt(first)}${unit(o)} (${d}%)</span>`:d>0?`<span class="kd up">📈 было ${fmt(first)}${unit(o)} (+${d}%)</span>`:''}
+function card(o){const pm=o.p&&o.s&&o.un==='$'?fmt(Math.round(o.p/o.s))+' $/м²':'';const fresh=o.cr&&(Date.now()-Date.parse(o.cr))<7200000;
+return `<div class="item ${o.rm?'isrm':''} ${SEL.has(o.n)?'sel':''}"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Аренда':'Продажа'} · ${esc(o.src)}</span><span class="no">#к${o.n}</span>
+${o.rm?'':`<label class="pick"><input type="checkbox" data-sel="${o.n}" ${SEL.has(o.n)?'checked':''}> В подборку</label>`}</div>
+<div class="ib"><div class="price">${o.p?fmt(o.p)+unit(o):'Цена ?'}</div>${pm?`<div class="note">${pm}</div>`:''}
 <div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div>
 <div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div>
-<div style="margin-top:8px">${KD[o.k]||KD['']} ${o.w?`<span class="note">${esc(o.w)}</span>`:''}</div>
+<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${o.rm?`<span class="kd rm">❌ снято ${ago(o.rm)}</span>`:''}${hist(o)}${KD[o.k]||KD['']} ${o.w?`<span class="note">${esc(o.w)}</span>`:''}</div>
 <div class="when">${o.cr?`<span class="${fresh?'fresh':''}">${fresh?'🆕 ':''}Опубликовано ${ago(o.cr)}</span> · `:''}в базе ${ago(o.d)}</div>
 ${o.ph?`<div style="margin-top:6px">☎️ <a href="tel:${esc(o.ph)}"><b>${esc(o.ph)}</b></a> ${esc(o.sn)}</div>`:o.sn?`<div class="note" style="margin-top:6px">Продавец: ${esc(o.sn)}</div>`:''}
-<div class="acts"><a class="pri" href="${esc(o.u)}" target="_blank" rel="noreferrer">Оригинал ↗</a><button data-cl="${esc(o.cl)}">📋 Ссылка клиенту</button><a href="${esc(o.cl)}" target="_blank">👁</a></div></div></div>`}
-function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),kk=$('kk').value,sr=$('sr').value,pd=num('pd'),ct=$('ct').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked,now=Date.now();
-let L=D.filter(o=>(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
+<div class="acts"><a class="pri" href="${esc(o.url)}" target="_blank" rel="noreferrer">Оригинал ↗</a><button data-cl="${esc(o.cl)}">📋 Ссылка клиенту</button><a href="${esc(o.cl)}" target="_blank">👁</a></div></div></div>`}
+function selbar(){const n=SEL.size;$('selbar').style.display=n?'block':'none';$('selc').textContent='В подборке: '+n;st.set('kvsel',JSON.stringify([...SEL]));}
+function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),kk=$('kk').value,sr=$('sr').value,pd=num('pd'),stt=$('st').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked,now=Date.now();
+let L=D.filter(o=>(!DL||o.dl===DL)&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
+ &&(stt==='all'||(stt==='rm'?o.rm:stt==='down'?(!o.rm&&o.hs&&o.hs.length&&o.p<o.hs[0][1]):!o.rm))
  &&(!mn||(o.p&&o.p>=mn))&&(!mx||(o.p&&o.p<=mx))&&(!sn||(o.s&&o.s>=sn))&&(!sx||(o.s&&o.s<=sx))
  &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
- &&(!kk||(kk==='none'?!o.k:o.k===kk))&&(!sr||o.src===sr)&&(!ct||o.cat===ct)&&(!pd||(now-Date.parse(o.d))<=pd*3600000)
+ &&(!kk||(kk==='none'?!o.k:o.k===kk))&&(!sr||o.src===sr)&&(!pd||(now-Date.parse(o.d))<=pd*3600000)
  &&(!s||(('#к'+o.n+' к'+o.n+' '+o.n+' '+o.t+' '+o.a+' '+o.c.join(' ')+' '+o.ph+' '+o.sn).toLowerCase().includes(s))));
 const so=$('so').value,big=1e12,pm=o=>o.p&&o.s?o.p/o.s:big;
 L.sort({new:(a,b)=>b.n-a.n,pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a.p||0),m2:(a,b)=>pm(a)-pm(b),sd:(a,b)=>(b.s||0)-(a.s||0),sa:(a,b)=>(a.s||big)-(b.s||big)}[so]);
 $('cnt').textContent=L.length+' из '+D.length;
 $('g').innerHTML=L.slice(0,lim).map(card).join('')||'<p class="note">Ничего не найдено</p>';
-$('more').style.display=L.length>lim?'inline-block':'none';save();}
-function init(){fill('sr',D.map(o=>o.src));fill('ct',D.map(o=>o.cat));load();
+$('more').style.display=L.length>lim?'inline-block':'none';save();selbar();}
+function init(){fill('sr',D.map(o=>o.src));load();
+ const alive=new Set(D.filter(o=>!o.rm).map(o=>o.n));SEL=new Set([...SEL].filter(n=>alive.has(n)));
  F.concat(C).forEach(x=>$(x).addEventListener('input',()=>{lim=30;draw()}));
  document.querySelectorAll('#rooms button').forEach(b=>b.onclick=()=>{const r=b.dataset.r;R.has(r)?R.delete(r):R.add(r);b.classList.toggle('on');lim=30;draw()});
- $('rs').onclick=()=>{F.forEach(k=>$(k).value=k==='so'?'new':'');C.forEach(k=>$(k).checked=false);R.clear();document.querySelectorAll('#rooms button').forEach(b=>b.classList.remove('on'));lim=30;draw()};
+ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{setDL(b.dataset.dl);$('mn').value='';$('mx').value='';lim=30;draw()});
+ $('rs').onclick=()=>{F.forEach(k=>$(k).value=k==='so'?'new':'');C.forEach(k=>$(k).checked=false);R.clear();setDL('');document.querySelectorAll('#rooms button').forEach(b=>b.classList.remove('on'));lim=30;draw()};
  $('more').onclick=()=>{lim+=30;draw()};
- $('g').addEventListener('click',async ev=>{const b=ev.target.closest('[data-cl]');if(!b)return;const t=b.dataset.cl;
-  try{await navigator.clipboard.writeText(t);toast('Ссылка для клиента скопирована')}catch(e){prompt('Скопируйте ссылку:',t)}});
+ $('g').addEventListener('click',ev=>{const b=ev.target.closest('[data-cl]');if(b)copy(b.dataset.cl,'Ссылка для клиента скопирована')});
+ $('g').addEventListener('change',ev=>{const c=ev.target.closest('[data-sel]');if(!c)return;const n=+c.dataset.sel;c.checked?SEL.add(n):SEL.delete(n);c.closest('.item').classList.toggle('sel',c.checked);selbar()});
+ $('mk').onclick=()=>{const p=new URLSearchParams();p.set('ids',[...SEL].join(','));const w=$('who').value.trim();if(w)p.set('n',w);
+  copy(new URL('podborka.html#'+p.toString().replace(/%2C/g,','),location.href).href,'Ссылка на подборку скопирована — отправьте клиенту')};
+ $('clr').onclick=()=>{SEL.clear();$('who').value='';draw()};
  $('out').onclick=()=>{st.del('kvpw');location.reload()};draw();}
 $('go').onclick=()=>open($('pw').value);$('pw').addEventListener('keydown',e=>{if(e.key==='Enter')open($('pw').value)});
 const saved=st.get('kvpw');if(saved)open(saved);
@@ -1345,10 +1621,10 @@ def signature(o):
     p = o.get("params") or {}
     area = next((v for k, v in p.items() if "площ" in k.lower()), "")
     area = re.search(r"\d+", str(area))
-    p = price_usd(o)
+    p = price_view(o)[0]
     if not area or not p:
         return None
-    return f'{area.group(0)}|{int(p)}'
+    return f'{"r" if is_rent(o) else "s"}|{area.group(0)}|{int(p)}'
 
 
 def main():
@@ -1364,7 +1640,7 @@ def main():
         build_admin(cfg, db, base)
         return
 
-    sigs = {signature(o): o["num"] for o in db["objects"].values() if signature(o)}
+    sigs = {signature(o): o["num"] for o in db["objects"].values() if signature(o) and not o.get("removed")}
     new_total, limit, problems = 0, int(cfg.get("max_new_per_run", 25)), []
 
     for s in cfg.get("searches", []):
@@ -1439,12 +1715,18 @@ def main():
                 sigs[sig] = num
             card = f"{base}/o/{num}.html"
             log(f"  + #к{num} {d['title'][:70]} | {d['price']} {d['currency']} | тел: {d['seller_phone'] or '—'}")
-            post_to_channel(cfg, o, d["seller_phone"], card, dup)
+            mid = post_to_channel(cfg, o, d["seller_phone"], card, dup)
+            if mid:
+                o["msg_id"] = mid
             db["objects"][key] = o
             new_total += 1
             save_db(db)  # сохраняем после каждого, чтобы не потерять номера
             time.sleep(2)
 
+    try:
+        recheck(cfg, db)
+    except Exception as ex:  # noqa — перепроверка не должна ломать основной сбор
+        log(f"перепроверка: ошибка {ex}")
     today = datetime.date.today().isoformat()
     if problems and db.get("warned") != today:
         tg("sendMessage", chat_id=os.environ.get("TG_CHAT_ID"),
