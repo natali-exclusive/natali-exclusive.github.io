@@ -734,8 +734,15 @@ def post_to_channel(cfg, o, seller_phone, card_url, dup_of):
     return ((r or {}).get("result") or {}).get("message_id")
 
 
+def tg_allowed(cfg, o):
+    """Аренду можно не присылать в Telegram (она всё равно есть на сайте и в Базе)."""
+    return not (is_rent(o) and not cfg.get("telegram_rent", True))
+
+
 def notify(o, text):
     """Короткое сообщение в канал ответом на исходное объявление (если знаем его)."""
+    if not tg_allowed(CFG, o):
+        return
     chat = os.environ.get("TG_CHAT_ID")
     params = dict(chat_id=chat, text=text, parse_mode="HTML", disable_web_page_preview=True)
     if o.get("msg_id"):
@@ -1627,10 +1634,14 @@ def signature(o):
     return f'{"r" if is_rent(o) else "s"}|{area.group(0)}|{int(p)}'
 
 
+CFG = {}
+
+
 def main():
     cfg = load_json(CONFIG_FILE, None)
     if not cfg:
         sys.exit("Нет config.json")
+    CFG.update(cfg)
     db = load_db()
     base = site_url(cfg)
     load_rates(db)
@@ -1715,9 +1726,10 @@ def main():
                 sigs[sig] = num
             card = f"{base}/o/{num}.html"
             log(f"  + #к{num} {d['title'][:70]} | {d['price']} {d['currency']} | тел: {d['seller_phone'] or '—'}")
-            mid = post_to_channel(cfg, o, d["seller_phone"], card, dup)
-            if mid:
-                o["msg_id"] = mid
+            if tg_allowed(cfg, o):
+                mid = post_to_channel(cfg, o, d["seller_phone"], card, dup)
+                if mid:
+                    o["msg_id"] = mid
             db["objects"][key] = o
             new_total += 1
             save_db(db)  # сохраняем после каждого, чтобы не потерять номера
