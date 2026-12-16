@@ -640,10 +640,21 @@ def params_line(o):
     return ", ".join(parts)
 
 
-def send_photos(chat, urls):
+def _mid(r):
+    res = (r or {}).get("result")
+    if isinstance(res, list) and res:
+        return res[0].get("message_id")
+    if isinstance(res, dict):
+        return res.get("message_id")
+    return None
+
+
+def send_photos(chat, urls, caption=None):
+    """Альбом с подписью под фото (как у Findly). Возвращает id сообщения или None."""
     urls = urls[:10]
     if not urls:
-        return
+        return None
+    cap = {"caption": caption, "parse_mode": "HTML"} if caption else {}
     # 1) скачиваем сами и загружаем в Telegram — так надёжнее всего
     files = {}
     for i, u in enumerate(urls):
@@ -652,17 +663,28 @@ def send_photos(chat, urls):
             files[f"p{i}"] = data
     if len(files) >= 2:
         media = [{"type": "photo", "media": f"attach://{k}"} for k in files]
-        if tg_files("sendMediaGroup", {"chat_id": chat, "media": json.dumps(media)}, files).get("ok"):
-            return
+        media[0].update(cap)
+        r = tg_files("sendMediaGroup", {"chat_id": chat, "media": json.dumps(media)}, files)
+        if r.get("ok"):
+            return _mid(r) or True
     if len(files) == 1:
         k = next(iter(files))
-        if tg_files("sendPhoto", {"chat_id": chat}, {"photo": files[k]}).get("ok"):
-            return
+        fields = {"chat_id": chat}
+        fields.update(cap)
+        r = tg_files("sendPhoto", fields, {"photo": files[k]})
+        if r.get("ok"):
+            return _mid(r) or True
     # 2) запасной вариант — по ссылкам
-    if len(urls) >= 2 and tg("sendMediaGroup", chat_id=chat,
-                             media=[{"type": "photo", "media": u} for u in urls]).get("ok"):
-        return
-    tg("sendPhoto", chat_id=chat, photo=urls[0])
+    if len(urls) >= 2:
+        media = [{"type": "photo", "media": u} for u in urls]
+        media[0].update(cap)
+        r = tg("sendMediaGroup", chat_id=chat, media=media)
+        if r.get("ok"):
+            return _mid(r) or True
+    r = tg("sendPhoto", chat_id=chat, photo=urls[0], **cap)
+    if r.get("ok"):
+        return _mid(r) or True
+    return None
 
 
 def published_line(created):
@@ -686,53 +708,65 @@ def published_line(created):
         return ""
 
 
+def ago_ua(created):
+    try:
+        t = datetime.datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=datetime.timezone.utc)
+        m = int((datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() // 60)
+    except Exception:  # noqa
+        return "", False
+    txt = f"{m} хв тому" if m < 120 else (f"{m // 60} год тому" if m < 2880 else f"{m // 1440} дн тому")
+    return txt, m < 120
+
+
 def post_to_channel(cfg, o, seller_phone, card_url, dup_of):
+    """Сообщение в стиле Findly: альбом фото, под ним короткая карточка."""
     chat = os.environ.get("TG_CHAT_ID")
     if not chat and not DRY:
         log("  нет TG_CHAT_ID — пропускаю отправку")
-        return
-    send_photos(chat, o.get("photos") or [])
-
-    price = price_str(o)
+        return None
     rent = is_rent(o)
-    deal = "🔑 АРЕНДА" if rent else "🏠 ПРОДАЖА"
-    lines = [f'<b>#к{o["num"]}</b>  {deal} · {e(params_line(o) or o["title"])}  #{"аренда" if rent else "продажа"}']
+    ago, fresh = ago_ua(o.get("created")) if o.get("created") else ("", True)
+    head = ("🆕 " if fresh else "🏠 ") + ("Нова квартира в оренду" if rent else "Нова квартира")
+    lines = [f"<b>{head}</b>  #к{o['num']}", ""]
+    place = o.get("address") or ""
+    if place:
+        lines.append(e(place))
+    lines.append(f'<i>{e(o["title"][:120])}</i>')
+    lines.append("")
     if price_view(o)[0]:
-        lines.append(f"💰 <b>{e(price)}</b>")
-    if o.get("address"):
-        lines.append(f'📍 {e(o["address"])}')
-    lines.append(f'<i>{e(o["title"])}</i>')
-    pl = published_line(o.get("created"))
-    if pl:
-        lines.append(pl)
+        lines.append(f"<b>Ціна:</b> {e(price_str(o, ua=True))}")
+    r = rooms_of(o)
+    if r:
+        lines.append(f"<b>Кімнат:</b> {r} кімн.")
+    fl, tot = floor_of(o), building_floors(o)
+    if fl or tot:
+        lines.append(f"<b>Поверх:</b> {fl or '?'}/{tot or '?'}")
+    ar = area_of(o)
+    if ar:
+        lines.append(f"<b>Площа:</b> {ar:g} м²")
     lines.append("")
     sk = o.get("seller_kind")
-    verb = "Сдаёт" if rent else "Продаёт"
     if sk == "owner":
-        lines.append(f'👤 {verb}: <b>ВЛАДЕЛЕЦ</b> ({e(o.get("seller_why"))})')
+        lines.append("👤 <b>Власник</b>")
     elif sk == "agent":
-        lines.append(f'🏢 {verb}: <b>РИЕЛТОР / агентство</b> ({e(o.get("seller_why"))})')
-    else:
-        lines.append(f"❔ Кто {verb.lower()} — не указано")
+        lines.append("🏢 Рієлтор / агентство")
     if seller_phone:
-        lines.append(f'☎️ Продавец: <code>{e(seller_phone)}</code>' + (f' ({e(o.get("seller_name"))})' if o.get("seller_name") else ""))
-    else:
-        lines.append("☎️ Телефон продавца — в оригинале объявления (кнопка «Показать телефон»)"
-                     if o.get("source") != "m2b" else "☎️ Телефон продавца — на странице M2bomber (нужен вход)")
-    lines.append(f'🔗 Оригинал ({e(o["source_name"])}): {e(o["url"])}')
-    lines.append(f"👤 Ссылка для клиента:\n<code>{e(card_url)}</code>")
-    if cfg.get("min_building_floors", 9) and building_floors(o) is None:
-        lines.append("ℹ️ Этажность дома не указана — проверьте")
+        lines.append(f"☎️ <code>{e(seller_phone)}</code>")
+    if ago:
+        lines.append(f"⏱ Опубліковано {ago}")
+    lines.append(f'🔗 <a href="{e(o["url"])}">Оригінал ({e(o["source_name"])})</a>')
+    lines.append(f"👤 Для клієнта: <code>{e(card_url)}</code>")
     if dup_of:
-        lines.append(f"⚠️ Возможно, та же квартира, что и #к{dup_of}")
-    desc = o.get("description") or ""
+        lines.append(f"⚠️ Можливо, та сама квартира, що й #к{dup_of}")
     text = "\n".join(lines)
-    room = 4000 - len(text) - 10
-    if desc and room > 200:
-        text += "\n\n" + e(desc[:room] + ("…" if len(desc) > room else ""))
-    r = tg("sendMessage", chat_id=chat, text=text, parse_mode="HTML", disable_web_page_preview=True)
+    mid = send_photos(chat, o.get("photos") or [], caption=text) if len(text) <= 1024 else None
+    if not mid:  # нет фото или не загрузились — отправляем просто текстом
+        rr = tg("sendMessage", chat_id=chat, text=text, parse_mode="HTML", disable_web_page_preview=True)
+        mid = _mid(rr)
     time.sleep(4)  # чтобы Telegram не ругался на частые сообщения
-    return ((r or {}).get("result") or {}).get("message_id")
+    return mid if isinstance(mid, int) else None
 
 
 def tg_allowed(cfg, o):
