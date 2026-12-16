@@ -1,0 +1,9 @@
+{
+ "max_new_per_run": 25,
+ "pages": 1,
+ "min_building_floors": 9,
+ "searches": [
+  {"url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/?search%5Bdistrict_id%5D=123&search%5Border%5D=created_at:desc&currency=USD", "category": "Квартири"},
+  {"url": "https://ua.m2bomber.com/flat-sell/novokodackii-raion-5-1017310", "category": "Квартири"}
+ ]
+}
