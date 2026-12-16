@@ -1681,6 +1681,12 @@ def main():
                 if u not in labels:
                     labels[u] = card_label(page[pos:end])
             log(f"  стр. {n}: ссылок {len(found)}")
+            if not found:  # для отладки: что сайт отдал вместо списка
+                t = re.search(r"<title>(.*?)</title>", page, re.S | re.I)
+                hrefs = re.findall(r'href=["\']([^"\']+)', page)
+                log(f"    страница {len(page)} байт, заголовок: {strip_tags(t.group(1))[:100] if t else '-'}")
+                log(f"    финальный адрес: {LAST_URL.get(with_page(url, n), '?')}")
+                log(f"    примеры ссылок: {[h for h in hrefs if 'obj' in h or 'flat' in h][:5] or hrefs[:8]}")
             if not found:
                 break
             links += found
