@@ -42,15 +42,15 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 SOURCES = {
     # домен: (код, название, база для относительных ссылок, шаблон ссылки на объявление)
     "olx.ua": ("olx", "OLX", "https://www.olx.ua",
-               r'href="((?:https://(?:www\.|m\.)?olx\.ua)?/d/(?:uk/)?obyavlenie/[^"?#]+?\.html)'),
+               r'href=["\']((?:https://(?:www\.|m\.)?olx\.ua)?/d/(?:uk/)?obyavlenie/[^"\'?#]+?\.html)'),
     "dom.ria.com": ("domria", "DOM.RIA", "https://dom.ria.com",
-                    r'href="((?:https://dom\.ria\.com)?/(?:uk/|ru/)?realty-[^"?#]+?\.html)'),
+                    r'href=["\']((?:https://dom\.ria\.com)?/(?:uk/|ru/)?realty-[^"\'?#]+?\.html)'),
     "rieltor.ua": ("rieltor", "Rieltor.ua", "https://rieltor.ua",
-                   r'href="((?:https://rieltor\.ua)?/flats-sale/view/\d+/?)'),
+                   r'href=["\']((?:https://rieltor\.ua)?/flats-sale/view/\d+/?)'),
     "m2bomber.com": ("m2b", "M2bomber", "https://ua.m2bomber.com",
-                     r'href="((?:https://ua\.m2bomber\.com)?/obj/\d+/view/[^"?#]+)'),
+                     r'href=["\']((?:https://ua\.m2bomber\.com)?/obj/\d+/view/[^"\'?#]+)'),
     "lun.ua": ("lun", "LUN", "https://lun.ua",
-               r'href="((?:https://lun\.ua)?/(?:uk/|ru/)?[^"?#]*?\d{6,}[^"?#]*)'),
+               r'href=["\']((?:https://lun\.ua)?/(?:uk/|ru/)?[^"\'?#]*?\d{6,}[^"\'?#]*)'),
 }
 
 DRY = "--dry" in sys.argv
@@ -1687,8 +1687,6 @@ def main():
                 log(f"    страница {len(page)} байт, заголовок: {strip_tags(t.group(1))[:100] if t else '-'}")
                 log(f"    финальный адрес: {LAST_URL.get(with_page(url, n), '?')}")
                 log(f"    примеры ссылок: {[h for h in hrefs if 'obj' in h or 'flat' in h][:5] or hrefs[:8]}")
-                for m in list(re.finditer(r"obj|view/flat|1416|data-id|data-href|__NEXT_DATA__|window\.__", page))[:6]:
-                    log(f"    …{page[max(0, m.start() - 90):m.start() + 120]!r}")
             if not found:
                 break
             links += found
