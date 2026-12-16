@@ -150,6 +150,33 @@ def strip_tags(s):
 PHONE_RE = re.compile(r"(?:\+?3?8?[\s\-]?)?\(?0\d{2}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}")
 
 
+SIGN_START = re.compile(
+    r"^\s*(?:с уважением|з повагою|с ув\.|ваш[аи]?\s+(?:специалист|спеціаліст|риелтор|рієлтор|риэлтор|агент|менеджер|эксперт|експерт)"
+    r"|(?:специалист|спеціаліст|эксперт|експерт)\s+по\s+недвижимости|(?:агентство|агенція)\s+(?:недвижимости|нерухомості)?"
+    r"|ан\s+[«\"a-zа-яіїєґ]|ан\s*$|риелтор\s+[A-ZА-ЯІЇЄҐ]|рієлтор\s+[A-ZА-ЯІЇЄҐ]|контактное лицо|контактна особа)",
+    re.I)
+NAME_LINE = re.compile(r"^[\s\-–—•*]*[A-ZА-ЯІЇЄҐ][a-zа-яіїєґ'’ʼ]+(?:\s+[A-ZА-ЯІЇЄҐ][a-zа-яіїєґ'’ʼ]+)?[\s.!,)]*$")
+
+
+def strip_signature(text):
+    """Убирает подпись чужого риелтора в конце описания: «С уважением… Катерина», «АН …», «Сергій»."""
+    if not text:
+        return text
+    lines = text.rstrip().split("\n")
+    nonempty = [i for i, l in enumerate(lines) if l.strip()]
+    tail = nonempty[-6:]  # подпись ищем только в последних строках
+    for i in tail:
+        if SIGN_START.search(lines[i]):
+            lines = lines[:i]
+            break
+    keep_words = {"торг", "звоните", "телефонуйте", "пишите", "пишіть", "срочно", "терміново", "собственник",
+                  "власник", "хозяин", "продам", "продаю", "без комиссии", "без комісії"}
+    while lines and (not lines[-1].strip() or (NAME_LINE.match(lines[-1]) and len(lines[-1].strip()) <= 30
+                                               and re.sub(r"[^\w\s]", "", lines[-1]).strip().lower() not in keep_words)):
+        lines.pop()
+    return "\n".join(lines).rstrip()
+
+
 def hide_contacts(text):
     """Убирает телефоны, ссылки и ники из описания для клиента."""
     text = PHONE_RE.sub("", text or "")
@@ -413,6 +440,7 @@ def parse_listing(src_code, url, page):
 
     d["photos"] = [u for i, u in enumerate(d["photos"]) if u not in d["photos"][:i]][:20]
     d["title"] = strip_tags(d["title"])[:200]
+    d["description"] = strip_signature(d["description"])
     return d
 
 
@@ -894,7 +922,7 @@ def build_card(cfg, o):
     ua = {"Комнат": "Кімнат", "Площадь": "Площа", "Этаж": "Поверх"}
     params = "".join(f'<div class="pr"><span>{e(ua.get(k, k))}</span><b>{e(to_usd_text(v).replace(" из ", " з "))}</b></div>'
                      for k, v in (o.get("params") or {}).items())
-    desc = to_usd_text(hide_contacts(o.get("description") or ""))
+    desc = to_usd_text(hide_contacts(strip_signature(o.get("description") or "")))
     chips = "".join(f'<span class="chip">{e(c)}</span>' for c in card_chips(o))
     body = f"""<div class="wrap">
 {f'<div class="gal">{imgs}</div>' if imgs else ''}
