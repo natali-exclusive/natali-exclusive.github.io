@@ -1687,6 +1687,8 @@ def main():
                 log(f"    страница {len(page)} байт, заголовок: {strip_tags(t.group(1))[:100] if t else '-'}")
                 log(f"    финальный адрес: {LAST_URL.get(with_page(url, n), '?')}")
                 log(f"    примеры ссылок: {[h for h in hrefs if 'obj' in h or 'flat' in h][:5] or hrefs[:8]}")
+                for m in list(re.finditer(r"obj|view/flat|1416|data-id|data-href|__NEXT_DATA__|window\.__", page))[:6]:
+                    log(f"    …{page[max(0, m.start() - 90):m.start() + 120]!r}")
             if not found:
                 break
             links += found
