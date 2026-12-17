@@ -1047,6 +1047,7 @@ DEFAULT_AGENT = {
     "whatsapp": "",
     "facebook": "",
     "tiktok": "",
+    "instagram": "",
     "specialization": ["Квартири", "Продаж", "Оренда"],
     "services": [],
 }
@@ -1100,6 +1101,7 @@ ICONS = {
     "wa": '<path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.1 13.9c-.2.6-1.2 1.2-1.7 1.2-.4.1-1 .1-1.6-.1l-1.5-.5c-2.6-1.1-4.3-3.7-4.4-3.9-.1-.2-1-1.4-1-2.7s.7-1.9.9-2.2c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.8 1.9c.1.1.1.3 0 .5l-.3.5-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.3 1.7 2.1 1.2 1 2.1 1.3 2.4 1.5.3.1.5.1.7-.1l.9-1.1c.2-.3.4-.2.6-.1l1.9.9c.3.1.5.2.5.3.1.2.1.7-.2 1.4z"/>',
     "fb": '<path d="M14 8V6c0-.9.6-1 1-1h3V1h-4c-3.3 0-4 2.4-4 4v3H7v4h3v11h4V12h3.4l.6-4z"/>',
     "tt": '<path d="M16.6 2h-3.4v13.4a2.9 2.9 0 1 1-2.1-2.8V9.1a6.3 6.3 0 1 0 5.5 6.3V8.6a8 8 0 0 0 4.4 1.4V6.6a4.6 4.6 0 0 1-4.4-4.6z"/>',
+    "ig": '<path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0 8.2a3.2 3.2 0 1 1 0-6.4 3.2 3.2 0 0 1 0 6.4zM17.3 5.5a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4zM16.5 2h-9A5.5 5.5 0 0 0 2 7.5v9A5.5 5.5 0 0 0 7.5 22h9a5.5 5.5 0 0 0 5.5-5.5v-9A5.5 5.5 0 0 0 16.5 2zm3.7 14.5a3.7 3.7 0 0 1-3.7 3.7h-9a3.7 3.7 0 0 1-3.7-3.7v-9a3.7 3.7 0 0 1 3.7-3.7h9a3.7 3.7 0 0 1 3.7 3.7z"/>',
     "pin": '<path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/>',
     "check": '<path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/>',
 }
@@ -1143,7 +1145,7 @@ h2 a{font-size:15px;font-weight:600}
 .svc svg{color:var(--ok);flex:0 0 auto;margin-top:3px}
 .msg{display:flex;flex-wrap:wrap;gap:10px}
 .mbtn{display:inline-flex;align-items:center;gap:8px;padding:12px 18px;border-radius:14px;font-weight:700;color:#fff}
-.mbtn.call{background:var(--ok)}.mbtn.tg{background:#229ed9}.mbtn.vb{background:#7360f2}.mbtn.wa{background:#25d366}.mbtn.fb{background:#1877f2}.mbtn.tt{background:#111}
+.mbtn.call{background:var(--ok)}.mbtn.tg{background:#229ed9}.mbtn.vb{background:#7360f2}.mbtn.wa{background:#25d366}.mbtn.fb{background:#1877f2}.mbtn.tt{background:#111}.mbtn.ig{background:linear-gradient(45deg,#f9a825,#e1306c 50%,#833ab4)}
 .fbox{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:0 0 18px;display:flex;flex-direction:column;gap:12px}
 .rooms{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.rooms b{margin-right:4px}
 .rooms button{min-width:48px;padding:9px 14px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:15px;font-weight:600;cursor:pointer}
@@ -1245,6 +1247,8 @@ def msg_buttons(cfg, num=None, socials=False):
             b.append(f'<a class="mbtn fb" href="{e(a["facebook"])}">{icon("fb")} Facebook</a>')
         if a.get("tiktok"):
             b.append(f'<a class="mbtn tt" href="{e(a["tiktok"])}">{icon("tt")} TikTok</a>')
+        if a.get("instagram"):
+            b.append(f'<a class="mbtn ig" href="{e(a["instagram"])}">{icon("ig")} Instagram</a>')
     return '<div class="msg">' + "".join(b) + "</div>"
 
 
