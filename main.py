@@ -1923,6 +1923,12 @@ def main():
         channel_commands(cfg, db)
     except Exception as ex:  # noqa — команды не должны ломать сбор
         log(f"команды в канале: ошибка {ex}")
+    rc = rent_chat(cfg)
+    if rc and db.get("rent_chat_hello") != rc and os.environ.get("TG_TOKEN") and not DRY:
+        r = tg("sendMessage", chat_id=rc, text="✅ Канал оренди підключено. Сюди приходитимуть нові квартири в оренду.")
+        log(f"канал аренды {rc}: {'подключён' if (r or {}).get('ok') else 'ОШИБКА — бот не админ канала? ' + str(r)}")
+        if (r or {}).get("ok"):
+            db["rent_chat_hello"] = rc
     try:
         sync_hidden(cfg, db)
     except Exception as ex:  # noqa
