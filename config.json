@@ -87,5 +87,8 @@
  "recheck_fast_districts": [
   "Новокодацький"
  ],
- "recheck_fast_hours": 4
+ "recheck_fast_hours": 4,
+ "shared_with": [
+  "https://oksana-expert.github.io"
+ ]
 }

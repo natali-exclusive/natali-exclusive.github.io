@@ -824,15 +824,83 @@ def notify(o, text):
 CMD_RE = re.compile(r"^\s*/?(сховати|приховати|видалити|скрыть|удалить|прибрати|убрать|показати|повернути|вернуть|показать)\s*#?[кk]?\s*(\d+)", re.I)
 
 
+def bot_username(db):
+    if not db.get("bot_username") and os.environ.get("TG_TOKEN") and not DRY:
+        try:
+            db["bot_username"] = (tg("getMe") or {}).get("result", {}).get("username", "")
+        except Exception:  # noqa
+            pass
+    return db.get("bot_username") or ""
+
+
+def start_token_ok(act, num, sig):
+    import hmac
+    import hashlib
+    pw = admin_pw()
+    if not pw:
+        return False
+    good = hmac.new(pw.encode(), f"{act}:{num}".encode(), hashlib.sha256).hexdigest()[:12]
+    return hmac.compare_digest(good, sig.lower())
+
+
+START_RE = re.compile(r"^/start\s+([hs])_(\d+)_([0-9a-fA-F]{12})\s*$")
+
+
+def hkey(k):
+    import hashlib
+    return hashlib.sha256(k.encode()).hexdigest()[:16]
+
+
+def write_hidden(db):
+    """docs/hidden.json — какие объявления убраны вручную (ключи захешированы), для соседних сайтов."""
+    items = [[hkey(k), 1 if o.get("hidden") else 0, o["hidden_at"]]
+             for k, o in db["objects"].items() if o.get("hidden_at")]
+    (DOCS / "hidden.json").write_text(json.dumps(items), "utf-8")
+
+
+def sync_hidden(cfg, db):
+    """Берём ручные удаления с соседних сайтов (config.json → shared_with): кто изменил позже, тот и прав."""
+    by_h = {hkey(k): o for k, o in db["objects"].items()}
+    for site in cfg.get("shared_with") or []:
+        try:
+            data = json.loads(fetch(site.rstrip("/") + f"/hidden.json?{int(time.time())}", tries=2))
+        except Exception as ex:  # noqa
+            log(f"  общие удаления {site}: не получилось ({ex})")
+            continue
+        n = 0
+        for hk, hid, ts in data:
+            o = by_h.get(hk)
+            if o and ts > (o.get("hidden_at") or "") and bool(o.get("hidden")) != bool(hid):
+                o["hidden"], o["hidden_at"] = bool(hid), ts
+                n += 1
+            elif o and ts > (o.get("hidden_at") or ""):
+                o["hidden_at"] = ts
+        if n:
+            log(f"  общие удаления {site}: обновлено {n}")
+
+
 def channel_commands(cfg, db):
     """Команды прямо в канале: «прибрати 128» — убрать #к128 с сайта, «повернути 128» — вернуть.
     Писать в канал могут только его админы, поэтому чужие команды не пройдут."""
     if not os.environ.get("TG_TOKEN") or DRY:
         return
     chats = {str(os.environ.get("TG_CHAT_ID") or ""), rent_chat(cfg)} - {""}
-    r = tg("getUpdates", offset=int(db.get("upd_offset", 0)), timeout=0, allowed_updates=["channel_post"])
+    r = tg("getUpdates", offset=int(db.get("upd_offset", 0)), timeout=0, allowed_updates=["channel_post", "message"])
     for u in (r or {}).get("result", []):
         db["upd_offset"] = u["update_id"] + 1
+        pm = u.get("message") or {}
+        sm = START_RE.match(pm.get("text") or "")
+        if sm:  # кнопка «Убрать с сайта» в Базе → ссылка на бота с подписью паролем Базы
+            act, num = sm.group(1), int(sm.group(2))
+            o = next((x for x in db["objects"].values() if x["num"] == num), None)
+            if o and start_token_ok(act, num, sm.group(3)):
+                o["hidden"], o["hidden_at"] = act == "h", now_iso()
+                msg = f"✅ #к{num} прибрано з сайту" if act == "h" else f"✅ #к{num} знову на сайті"
+            else:
+                msg = "⚠️ Команду не прийнято"
+            log(f"  команда из Базы: {act} #к{num} → {msg}")
+            tg("sendMessage", chat_id=pm["chat"]["id"], text=msg)
+            continue
         post = u.get("channel_post") or {}
         chat = str((post.get("chat") or {}).get("id", ""))
         m = CMD_RE.match(post.get("text") or "")
@@ -843,7 +911,7 @@ def channel_commands(cfg, db):
         if not o:
             msg = f"❓ #к{num} не знайдено"
         else:
-            o["hidden"] = hide
+            o["hidden"], o["hidden_at"] = hide, now_iso()
             msg = (f"✅ #к{num} прибрано з сайту" if hide else f"✅ #к{num} знову на сайті") + " (оновиться за ~10 хв)"
         log(f"  команда в канале: {post.get('text')!r} → {msg}")
         tg("sendMessage", chat_id=chat, text=msg,
@@ -1238,7 +1306,7 @@ def build_card(cfg, o):
         desc = to_usd_text(desc)
     chips = "".join(f'<span class="chip">{e(c)}</span>' for c in card_chips(o))
     sold = ""
-    if o.get("removed"):
+    if o.get("removed") or o.get("hidden"):
         sold = (f'<div class="sold">Цей об\'єкт уже {"здано" if rent else "продано"}. '
                 f'Зателефонуйте — підберу схожі варіанти.</div>')
     body = f"""<div class="wrap">
@@ -1421,9 +1489,8 @@ def build_site(cfg, db):
     if av and not av.startswith("http") and (ROOT / av).exists():  # своё фото, загруженное в хранилище
         import shutil
         shutil.copyfile(ROOT / av, DOCS / pathlib.Path(av).name)
-    shown = [o for o in db["objects"].values()
-             if (cfg.get("site_all_floors") or floor_ok(cfg, o)) and not o.get("hidden")]
-    active = [o for o in shown if not o.get("removed")]
+    shown = [o for o in db["objects"].values() if cfg.get("site_all_floors") or floor_ok(cfg, o)]
+    active = [o for o in shown if not o.get("removed") and not o.get("hidden")]
     keep = {f'{o["num"]}.html' for o in shown}
     for f in (DOCS / "o").glob("*.html"):  # убираем страницы отфильтрованных объявлений
         if f.name not in keep:
@@ -1432,6 +1499,7 @@ def build_site(cfg, db):
         (DOCS / "o" / f'{o["num"]}.html').write_text(build_card(cfg, o), "utf-8")
     (DOCS / "index.html").write_text(build_index(cfg, active), "utf-8")
     (DOCS / "podborka.html").write_text(build_podborka(cfg, active), "utf-8")
+    write_hidden(db)
     log(f"Сайт: {len(active)} активных, {len(shown) - len(active)} снятых")
 
 
@@ -1554,7 +1622,7 @@ def build_admin(cfg, db, base):
         return
     items = []
     for o in db["objects"].values():
-        if (not cfg.get("site_all_floors") and not floor_ok(cfg, o)) or o.get("hidden"):
+        if not cfg.get("site_all_floors") and not floor_ok(cfg, o):
             continue
         p, unit = price_view(o)
         items.append({
@@ -1566,13 +1634,13 @@ def build_admin(cfg, db, base):
             "src": o.get("source_name", ""), "k": o.get("seller_kind") or "", "w": o.get("seller_why", ""),
             "ph": o.get("seller_phone") or "", "sn": o.get("seller_name", ""),
             "rm": o.get("removed") or "", "hs": o.get("price_history") or [], "ds": district_of(o),
-            "cl": f'{base}/o/{o["num"]}.html',
+            "cl": f'{base}/o/{o["num"]}.html', "hd": 1 if o.get("hidden") else 0,
         })
     items.sort(key=lambda x: -x["n"])
     write_encrypted(data_file, items, pw)
     a = agent(cfg)
     html_page = ADMIN_HTML.replace("__CSS__", CSS).replace("__NAME__", e(a["name"])) \
-        .replace("__BASE__", base)
+        .replace("__BASE__", base).replace("__BOT__", e(bot_username(db)))
     page.write_text(html_page, "utf-8")
     log(f"Закрытая база: {len(items)} объектов (зашифровано)")
 
@@ -1589,6 +1657,7 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0 12px}
 .bar h1{margin:0;font-size:24px;margin-right:auto}
 .kd{display:inline-flex;gap:4px;align-items:center;font-size:12px;font-weight:700;padding:3px 8px;border-radius:8px}
+.hbtn{padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px;font-weight:600;color:var(--ink)}
 .kd.owner{background:#dcfce7;color:#166534}.kd.agent{background:#fee2e2;color:#991b1b}.kd.none{background:#f1f5f9;color:#475569}
 .kd.rm{background:#fef3c7;color:#92400e}.kd.down{background:#dcfce7;color:#166534}.kd.up{background:#fee2e2;color:#991b1b}
 .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
@@ -1632,7 +1701,7 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
    <label>Источник<span><select id="sr"><option value="">все</option></select></span></label>
    <label>Добавлено<span><select id="pd"><option value="">за всё время</option><option value="1">последний час</option><option value="24">за сутки</option><option value="72">за 3 дня</option><option value="168">за неделю</option></select></span></label>
    <label>Район<span><select id="ds"><option value="">все районы</option></select></span></label>
-   <label>Статус<span><select id="st"><option value="">актуальные</option><option value="down">📉 цена снижена</option><option value="rm">❌ снятые</option><option value="all">все</option></select></span></label>
+   <label>Статус<span><select id="st"><option value="">актуальные</option><option value="down">📉 цена снижена</option><option value="rm">❌ снятые</option><option value="hd">🙈 убранные с сайта</option><option value="all">все</option></select></span></label>
   </div>
   <div class="frow">
    <label class="ck"><input type="checkbox" id="nf"> Не первый</label>
@@ -1707,11 +1776,16 @@ ${o.rm?'':`<label class="pick"><input type="checkbox" data-sel="${o.n}" ${SEL.ha
 <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${o.rm?`<span class="kd rm">❌ снято ${ago(o.rm)}</span>`:''}${hist(o)}${KD[o.k]||KD['']} ${o.w?`<span class="note">${esc(o.w)}</span>`:''}</div>
 <div class="when">${o.cr?`<span class="${fresh?'fresh':''}">${fresh?'🆕 ':''}Опубликовано ${ago(o.cr)}</span> · `:''}в базе ${ago(o.d)}</div>
 ${o.ph?`<div style="margin-top:6px">☎️ <a href="tel:${esc(o.ph)}"><b>${esc(o.ph)}</b></a> ${esc(o.sn)}</div>`:o.sn?`<div class="note" style="margin-top:6px">Продавец: ${esc(o.sn)}</div>`:''}
-<div class="acts"><a class="pri" href="${esc(o.url)}" target="_blank" rel="noreferrer">Оригинал ↗</a><button data-cl="${esc(o.cl)}">📋 Ссылка клиенту</button><a href="${esc(o.cl)}" target="_blank">👁</a></div></div></div>`}
+<div class="acts"><a class="pri" href="${esc(o.url)}" target="_blank" rel="noreferrer">Оригинал ↗</a><button data-cl="${esc(o.cl)}">📋 Ссылка клиенту</button><a href="${esc(o.cl)}" target="_blank">👁</a></div>
+${BOT?((o.hd||PEND[o.n]==='h')&&PEND[o.n]!=='s'?`<div class="acts">${PEND[o.n]?'<span class="note">⏳ уберётся с сайта за ~10 мин</span>':'<span class="kd rm">🙈 убрано с сайта</span>'}<a class="hbtn" data-hide="${o.n}" data-act="s" target="_blank" rel="noopener" href="#">↩️ Вернуть на сайт</a></div>`:`<div class="acts">${PEND[o.n]==='s'?'<span class="note">⏳ вернётся за ~10 мин</span>':''}<a class="hbtn" data-hide="${o.n}" data-act="h" target="_blank" rel="noopener" href="#">🗑 Убрать с сайта</a></div>`):''}</div></div>`}
+const BOT='__BOT__';let PEND={};try{PEND=JSON.parse(st.get('kvpend')||'{}')}catch(e){}
+async function hideLink(n,act){const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(st.get('kvpw')||''),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const sig=[...new Uint8Array(await crypto.subtle.sign('HMAC',k,new TextEncoder().encode(act+':'+n)))].slice(0,6).map(b=>b.toString(16).padStart(2,'0')).join('');
+ return 'https://t.me/'+BOT+'?start='+act+'_'+n+'_'+sig}
 function selbar(){const n=SEL.size;$('selbar').style.display=n?'block':'none';$('selc').textContent='В подборке: '+n;st.set('kvsel',JSON.stringify([...SEL]));}
 function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),fx=num('fx'),kk=$('kk').value,sr=$('sr').value,pd=num('pd'),dsv=$('ds').value,stt=$('st').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked,now=Date.now();
 let L=D.filter(o=>(!DL||o.dl===DL)&&(!dsv||o.ds===dsv)&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
- &&(stt==='all'||(stt==='rm'?o.rm:stt==='down'?(!o.rm&&o.hs&&o.hs.length&&o.p<o.hs[0][1]):!o.rm))
+ &&(stt==='all'||(stt==='rm'?o.rm:stt==='hd'?(o.hd||PEND[o.n]==='h'):stt==='down'?(!o.rm&&!o.hd&&o.hs&&o.hs.length&&o.p<o.hs[0][1]):(!o.rm&&(!o.hd||PEND[o.n]==='s'))))
  &&(!mn||(o.p&&o.p>=mn))&&(!mx||(o.p&&o.p<=mx))&&(!sn||(o.s&&o.s>=sn))&&(!sx||(o.s&&o.s<=sx))
  &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!fx||(o.f&&o.f<=fx))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
  &&(!kk||(kk==='none'?!o.k:o.k===kk))&&(!sr||o.src===sr)&&(!pd||(now-Date.parse(o.d))<=pd*3600000)
@@ -1720,15 +1794,20 @@ const so=$('so').value,big=1e12,pm=o=>o.p&&o.s?o.p/o.s:big;
 L.sort({new:(a,b)=>b.n-a.n,pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a.p||0),m2:(a,b)=>pm(a)-pm(b),sd:(a,b)=>(b.s||0)-(a.s||0),sa:(a,b)=>(a.s||big)-(b.s||big)}[so]);
 $('cnt').textContent=L.length+' из '+D.length;
 $('g').innerHTML=L.slice(0,lim).map(card).join('')||'<p class="note">Ничего не найдено</p>';
+document.querySelectorAll('#g a[data-hide]').forEach(async a=>{a.href=await hideLink(+a.dataset.hide,a.dataset.act)});
 $('more').style.display=L.length>lim?'inline-block':'none';save();selbar();}
-function init(){fill('sr',D.map(o=>o.src));fill('ds',D.map(o=>o.ds));load();
+function init(){for(const o of D){if(PEND[o.n]&&((PEND[o.n]==='h')===!!o.hd))delete PEND[o.n]}st.set('kvpend',JSON.stringify(PEND));fill('sr',D.map(o=>o.src));fill('ds',D.map(o=>o.ds));load();
  const alive=new Set(D.filter(o=>!o.rm).map(o=>o.n));SEL=new Set([...SEL].filter(n=>alive.has(n)));
  F.concat(C).forEach(x=>$(x).addEventListener('input',()=>{lim=30;draw()}));
  document.querySelectorAll('#rooms button').forEach(b=>b.onclick=()=>{const r=b.dataset.r;R.has(r)?R.delete(r):R.add(r);b.classList.toggle('on');lim=30;draw()});
  document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{setDL(b.dataset.dl);$('mn').value='';$('mx').value='';lim=30;draw()});
  $('rs').onclick=()=>{F.forEach(k=>$(k).value=k==='so'?'new':'');C.forEach(k=>$(k).checked=false);R.clear();setDL('');document.querySelectorAll('#rooms button').forEach(b=>b.classList.remove('on'));lim=30;draw()};
  $('more').onclick=()=>{lim+=30;draw()};
- $('g').addEventListener('click',ev=>{const b=ev.target.closest('[data-cl]');if(b)copy(b.dataset.cl,'Ссылка для клиента скопирована')});
+ $('g').addEventListener('click',async ev=>{const b=ev.target.closest('[data-cl]');if(b)copy(b.dataset.cl,'Ссылка для клиента скопирована');
+  const h=ev.target.closest('[data-hide]');if(!h)return;const n=+h.dataset.hide,act=h.dataset.act;
+  if(h.getAttribute('href')==='#'){ev.preventDefault();return}
+  if(act==='h'&&!confirm('Убрать #к'+n+' с сайта? Откроется Telegram — нажмите там «Старт».')){ev.preventDefault();return}
+  PEND[n]=act;st.set('kvpend',JSON.stringify(PEND));toast('Нажмите «Старт» в Telegram — через ~10 минут обновится');setTimeout(draw,300)});
  $('g').addEventListener('change',ev=>{const c=ev.target.closest('[data-sel]');if(!c)return;const n=+c.dataset.sel;c.checked?SEL.add(n):SEL.delete(n);c.closest('.item').classList.toggle('sel',c.checked);selbar()});
  $('mk').onclick=()=>{const p=new URLSearchParams();p.set('ids',[...SEL].join(','));const w=$('who').value.trim();if(w)p.set('n',w);
   copy(new URL('podborka.html#'+p.toString().replace(/%2C/g,','),location.href).href,'Ссылка на подборку скопирована — отправьте клиенту')};
@@ -1766,6 +1845,10 @@ def main():
         channel_commands(cfg, db)
     except Exception as ex:  # noqa — команды не должны ломать сбор
         log(f"команды в канале: ошибка {ex}")
+    try:
+        sync_hidden(cfg, db)
+    except Exception as ex:  # noqa
+        log(f"общие удаления: ошибка {ex}")
 
     if SITE_ONLY:
         build_site(cfg, db)
