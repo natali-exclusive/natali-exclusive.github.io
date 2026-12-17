@@ -889,6 +889,29 @@ def sync_hidden(cfg, db):
             log(f"  общие удаления {site}: обновлено {n}")
 
 
+HIDE_REQ_FILE = ROOT / "hide_requests.json"
+
+
+def site_requests(db):
+    """Кнопки «Убрать/Вернуть» в Базе пишут запрос в hide_requests.json (через GitHub, без бота)."""
+    try:
+        reqs = json.loads(HIDE_REQ_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa
+        return
+    done = db.get("hreq_done", "")
+    for r in sorted(reqs if isinstance(reqs, list) else [], key=lambda x: str(x.get("t", ""))):
+        t = str(r.get("t", ""))
+        if not t or t <= done:
+            continue
+        num, act = int(r.get("n") or 0), r.get("a")
+        o = next((x for x in db["objects"].values() if x["num"] == num), None)
+        if o and act in ("h", "s"):
+            o["hidden"], o["hidden_at"] = act == "h", now_iso()
+            log(f"  с сайта: {'убрать' if act == 'h' else 'вернуть'} #к{num}")
+        done = t
+    db["hreq_done"] = done
+
+
 def channel_commands(cfg, db):
     """Команды прямо в канале: «прибрати 128» — убрать #к128 с сайта, «повернути 128» — вернуть.
     Писать в канал могут только его админы, поэтому чужие команды не пройдут."""
@@ -1749,6 +1772,12 @@ def build_admin(cfg, db, base):
         })
     items.sort(key=lambda x: -x["n"])
     write_encrypted(data_file, items, pw)
+    kf = DOCS / "kgh.dat"
+    gh = (os.environ.get("GH_HIDE_TOKEN") or "").strip()
+    if gh and os.environ.get("GITHUB_REPOSITORY"):
+        write_encrypted(kf, {"t": gh, "r": os.environ["GITHUB_REPOSITORY"]}, pw)
+    elif kf.exists():
+        kf.unlink()
     a = agent(cfg)
     html_page = ADMIN_HTML.replace("__CSS__", CSS).replace("__NAME__", e(a["name"])) \
         .replace("__BASE__", base).replace("__BOT__", e(bot_username(db)))
@@ -1867,7 +1896,8 @@ async function open(pw){
  $('err').textContent='Открываю…';
  try{const r=await fetch('baza.dat?'+Date.now(),{cache:'no-store'});const blob=await r.json();D=await decrypt(blob,pw);}
  catch(e){$('err').textContent=e.message==='bad'?'Неверный пароль':'Не удалось открыть базу';st.del('kvpw');return}
- st.set('kvpw',pw);$('login').style.display='none';$('app').style.display='block';init();
+ st.set('kvpw',pw);try{const r2=await fetch('kgh.dat?'+Date.now(),{cache:'no-store'});if(r2.ok)GH=await decrypt(await r2.json(),pw)}catch(e){GH=null}
+ $('login').style.display='none';$('app').style.display='block';init();
 }
 function ago(iso){if(!iso)return'';const m=Math.round((Date.now()-Date.parse(iso))/60000);if(isNaN(m))return'';return m<60?m+' мин назад':m<2880?Math.round(m/60)+' ч назад':Math.round(m/1440)+' дн назад'}
 function fill(id,vals){const s=$(id);[...new Set(vals.filter(Boolean))].sort().forEach(v=>{const o=document.createElement('option');o.value=o.textContent=v;s.appendChild(o)});}
@@ -1888,8 +1918,17 @@ ${o.rm?'':`<label class="pick"><input type="checkbox" data-sel="${o.n}" ${SEL.ha
 <div class="when">${o.cr?`<span class="${fresh?'fresh':''}">${fresh?'🆕 ':''}Опубликовано ${ago(o.cr)}</span> · `:''}в базе ${ago(o.d)}</div>
 ${o.ph?`<div style="margin-top:6px">☎️ <a href="tel:${esc(o.ph)}"><b>${esc(o.ph)}</b></a> ${esc(o.sn)}</div>`:o.sn?`<div class="note" style="margin-top:6px">Продавец: ${esc(o.sn)}</div>`:''}
 <div class="acts"><a class="pri" href="${esc(o.url)}" target="_blank" rel="noreferrer">Оригинал ↗</a><button data-cl="${esc(o.cl)}">📋 Ссылка клиенту</button><a href="${esc(o.cl)}" target="_blank">👁</a></div>
-${BOT?((o.hd||PEND[o.n]==='h')&&PEND[o.n]!=='s'?`<div class="acts">${PEND[o.n]?'<span class="note">⏳ уберётся с сайта за ~10 мин</span>':'<span class="kd rm">🙈 убрано с сайта</span>'}<a class="hbtn" data-hide="${o.n}" data-act="s" target="_blank" rel="noopener" href="#">↩️ Вернуть на сайт</a></div>`:`<div class="acts">${PEND[o.n]==='s'?'<span class="note">⏳ вернётся за ~10 мин</span>':''}<a class="hbtn" data-hide="${o.n}" data-act="h" target="_blank" rel="noopener" href="#">🗑 Убрать с сайта</a></div>`):''}</div></div>`}
-const BOT='__BOT__';let PEND={};try{PEND=JSON.parse(st.get('kvpend')||'{}')}catch(e){}
+${(BOT||GH)?((o.hd||PEND[o.n]==='h')&&PEND[o.n]!=='s'?`<div class="acts">${PEND[o.n]?'<span class="note">⏳ уберётся с сайта за ~10 мин</span>':'<span class="kd rm">🙈 убрано с сайта</span>'}<a class="hbtn" data-hide="${o.n}" data-act="s" target="_blank" rel="noopener" href="#">↩️ Вернуть на сайт</a></div>`:`<div class="acts">${PEND[o.n]==='s'?'<span class="note">⏳ вернётся за ~10 мин</span>':''}<a class="hbtn" data-hide="${o.n}" data-act="h" target="_blank" rel="noopener" href="#">🗑 Убрать с сайта</a></div>`):''}</div></div>`}
+const BOT='__BOT__';let GH=null,PEND={};
+async function ghReq(n,a){const api='https://api.github.com/repos/'+GH.r+'/contents/hide_requests.json',hd={Authorization:'Bearer '+GH.t,Accept:'application/vnd.github+json'};
+ for(let i=0;i<4;i++){let list=[],sha;const g=await fetch(api+'?ref=main&t='+Date.now(),{headers:hd,cache:'no-store'});
+  if(g.ok){const j=await g.json();sha=j.sha;try{list=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\n/g,'')),c=>c.charCodeAt(0))))}catch(e){list=[]}}
+  else if(g.status!==404)throw new Error('GitHub '+g.status);
+  list.push({n,a,t:new Date().toISOString()});list=list.slice(-300);
+  const body={message:(a==='h'?'Убрать':'Вернуть')+' #к'+n,content:btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(list)))),branch:'main'};if(sha)body.sha=sha;
+  const p=await fetch(api,{method:'PUT',headers:hd,body:JSON.stringify(body)});if(p.ok)return;if(p.status!==409&&p.status!==422)throw new Error('GitHub '+p.status);
+  await new Promise(r=>setTimeout(r,800))}
+ throw new Error('GitHub занят, попробуйте ещё раз')}try{PEND=JSON.parse(st.get('kvpend')||'{}')}catch(e){}
 async function hideLink(n,act){const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(st.get('kvpw')||''),{name:'HMAC',hash:'SHA-256'},false,['sign']);
  const sig=[...new Uint8Array(await crypto.subtle.sign('HMAC',k,new TextEncoder().encode(act+':'+n)))].slice(0,6).map(b=>b.toString(16).padStart(2,'0')).join('');
  return 'https://t.me/'+BOT+'?start='+act+'_'+n+'_'+sig}
@@ -1905,7 +1944,7 @@ const so=$('so').value,big=1e12,pm=o=>o.p&&o.s?o.p/o.s:big;
 L.sort({new:(a,b)=>b.n-a.n,pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a.p||0),m2:(a,b)=>pm(a)-pm(b),sd:(a,b)=>(b.s||0)-(a.s||0),sa:(a,b)=>(a.s||big)-(b.s||big)}[so]);
 $('cnt').textContent=L.length+' из '+D.length;
 $('g').innerHTML=L.slice(0,lim).map(card).join('')||'<p class="note">Ничего не найдено</p>';
-document.querySelectorAll('#g a[data-hide]').forEach(async a=>{a.href=await hideLink(+a.dataset.hide,a.dataset.act)});
+if(!GH)document.querySelectorAll('#g a[data-hide]').forEach(async a=>{a.href=await hideLink(+a.dataset.hide,a.dataset.act)});
 $('more').style.display=L.length>lim?'inline-block':'none';save();selbar();}
 function init(){for(const o of D){if(PEND[o.n]&&((PEND[o.n]==='h')===!!o.hd))delete PEND[o.n]}st.set('kvpend',JSON.stringify(PEND));fill('sr',D.map(o=>o.src));fill('ds',D.map(o=>o.ds));load();
  const alive=new Set(D.filter(o=>!o.rm).map(o=>o.n));SEL=new Set([...SEL].filter(n=>alive.has(n)));
@@ -1916,6 +1955,9 @@ function init(){for(const o of D){if(PEND[o.n]&&((PEND[o.n]==='h')===!!o.hd))del
  $('more').onclick=()=>{lim+=30;draw()};
  $('g').addEventListener('click',async ev=>{const b=ev.target.closest('[data-cl]');if(b)copy(b.dataset.cl,'Ссылка для клиента скопирована');
   const h=ev.target.closest('[data-hide]');if(!h)return;const n=+h.dataset.hide,act=h.dataset.act;
+  if(GH){ev.preventDefault();if(act==='h'&&!confirm('Убрать #к'+n+' с сайта?'))return;
+   try{await ghReq(n,act);PEND[n]=act;st.set('kvpend',JSON.stringify(PEND));toast(act==='h'?'Готово — уберётся с сайта за ~10 минут':'Готово — вернётся на сайт за ~10 минут');draw()}
+   catch(e){toast('Не получилось: '+e.message)}return}
   if(h.getAttribute('href')==='#'){ev.preventDefault();return}
   if(act==='h'&&!confirm('Убрать #к'+n+' с сайта? Откроется Telegram — нажмите там «Старт».')){ev.preventDefault();return}
   PEND[n]=act;st.set('kvpend',JSON.stringify(PEND));toast('Нажмите «Старт» в Telegram — через ~10 минут обновится');setTimeout(draw,300)});
@@ -1956,6 +1998,10 @@ def main():
         channel_commands(cfg, db)
     except Exception as ex:  # noqa — команды не должны ломать сбор
         log(f"команды в канале: ошибка {ex}")
+    try:
+        site_requests(db)
+    except Exception as ex:  # noqa
+        log(f"запросы с сайта: ошибка {ex}")
     rc = rent_chat(cfg)
     RENT_CHAT["id"] = rc
     if rc and db.get("rent_chat_hello") != rc and os.environ.get("TG_TOKEN") and not DRY:
