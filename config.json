@@ -43,7 +43,7 @@
    "Підбір нерухомості під бюджет"
   ]
  },
- "max_new_per_run": 25,
+ "max_new_per_run": 40,
  "pages": 1,
  "min_building_floors": 9,
  "recheck_per_run": 25,

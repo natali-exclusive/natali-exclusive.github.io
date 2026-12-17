@@ -1269,8 +1269,8 @@ def build_card(cfg, o):
 
 
 def district_of(o):
-    if o.get("district"):
-        return o["district"]
+    if str(o.get("district") or "").strip():
+        return str(o["district"]).strip()
     parts = [x.strip() for x in str(o.get("address") or "").split(",")]
     return parts[1] if len(parts) > 1 and parts[1] else ""
 
