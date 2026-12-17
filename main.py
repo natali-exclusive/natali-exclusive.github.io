@@ -570,8 +570,18 @@ def find_links(page, pattern, base):
 
 # ------------------------------------------------------------ Telegram
 
+RENT_CHAT = {"id": ""}  # канал аренды (задаётся в main)
+
+
+def token_for(chat):
+    """Канал аренды пишется через TG_RENT_TOKEN (если задан), остальное через TG_TOKEN."""
+    if chat and str(chat) == RENT_CHAT["id"] and os.environ.get("TG_RENT_TOKEN"):
+        return os.environ["TG_RENT_TOKEN"]
+    return os.environ.get("TG_TOKEN")
+
+
 def tg(method, **params):
-    return _tg_send(method, json.dumps(params).encode(), "application/json")
+    return _tg_send(method, json.dumps(params).encode(), "application/json", token_for(params.get("chat_id")))
 
 
 def tg_files(method, fields, files):
@@ -584,11 +594,11 @@ def tg_files(method, fields, files):
         body += (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{name}.jpg"\r\n'
                  f'Content-Type: image/jpeg\r\n\r\n').encode() + data + b"\r\n"
     body += f"--{boundary}--\r\n".encode()
-    return _tg_send(method, bytes(body), f"multipart/form-data; boundary={boundary}")
+    return _tg_send(method, bytes(body), f"multipart/form-data; boundary={boundary}", token_for(fields.get("chat_id")))
 
 
-def _tg_send(method, body, ctype):
-    token = os.environ.get("TG_TOKEN")
+def _tg_send(method, body, ctype, token=None):
+    token = token or os.environ.get("TG_TOKEN")
     if not token or DRY:
         log(f"  [telegram:{method}] (пропущено)")
         return {"ok": True}
@@ -1932,6 +1942,7 @@ def main():
     except Exception as ex:  # noqa — команды не должны ломать сбор
         log(f"команды в канале: ошибка {ex}")
     rc = rent_chat(cfg)
+    RENT_CHAT["id"] = rc
     if rc and db.get("rent_chat_hello") != rc and os.environ.get("TG_TOKEN") and not DRY:
         r = tg("sendMessage", chat_id=rc, text="✅ Канал оренди підключено. Сюди приходитимуть нові квартири в оренду.")
         log(f"канал аренды {rc}: {'подключён' if (r or {}).get('ok') else 'ОШИБКА — бот не админ канала? ' + str(r)}")
