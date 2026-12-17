@@ -821,6 +821,35 @@ def notify(o, text):
     time.sleep(3)
 
 
+CMD_RE = re.compile(r"^\s*/?(сховати|приховати|видалити|скрыть|удалить|прибрати|убрать|показати|повернути|вернуть|показать)\s*#?[кk]?\s*(\d+)", re.I)
+
+
+def channel_commands(cfg, db):
+    """Команды прямо в канале: «прибрати 128» — убрать #к128 с сайта, «повернути 128» — вернуть.
+    Писать в канал могут только его админы, поэтому чужие команды не пройдут."""
+    if not os.environ.get("TG_TOKEN") or DRY:
+        return
+    chats = {str(os.environ.get("TG_CHAT_ID") or ""), rent_chat(cfg)} - {""}
+    r = tg("getUpdates", offset=int(db.get("upd_offset", 0)), timeout=0, allowed_updates=["channel_post"])
+    for u in (r or {}).get("result", []):
+        db["upd_offset"] = u["update_id"] + 1
+        post = u.get("channel_post") or {}
+        chat = str((post.get("chat") or {}).get("id", ""))
+        m = CMD_RE.match(post.get("text") or "")
+        if chat not in chats or not m:
+            continue
+        num, hide = int(m.group(2)), m.group(1).lower() not in ("показати", "повернути", "вернуть", "показать")
+        o = next((x for x in db["objects"].values() if x["num"] == num), None)
+        if not o:
+            msg = f"❓ #к{num} не знайдено"
+        else:
+            o["hidden"] = hide
+            msg = (f"✅ #к{num} прибрано з сайту" if hide else f"✅ #к{num} знову на сайті") + " (оновиться за ~10 хв)"
+        log(f"  команда в канале: {post.get('text')!r} → {msg}")
+        tg("sendMessage", chat_id=chat, text=msg,
+           reply_parameters={"message_id": post.get("message_id"), "allow_sending_without_reply": True})
+
+
 def recheck(cfg, db):
     """Раз в сутки перепроверяет старые объявления: снято/продано, изменилась цена."""
     per_run = int(cfg.get("recheck_per_run", 8))
@@ -833,9 +862,15 @@ def recheck(cfg, db):
             return datetime.datetime.fromisoformat((o.get("checked") or o.get("added") or "2000-01-01T00:00:00Z").replace("Z", "+00:00"))
         except ValueError:
             return datetime.datetime(2000, 1, 1, tzinfo=datetime.timezone.utc)
-    todo = [o for o in db["objects"].values()
-            if not o.get("removed") and (now - last(o)).total_seconds() > 20 * 3600]
-    todo.sort(key=last)
+    every = float(cfg.get("recheck_hours", 20))
+    fast = set(cfg.get("recheck_fast_districts", []))
+    fast_every = float(cfg.get("recheck_fast_hours", every))
+
+    def due(o):  # на сколько часов объявление «просрочило» проверку
+        h = fast_every if district_of(o) in fast else every
+        return (now - last(o)).total_seconds() / 3600 - h
+    todo = [o for o in db["objects"].values() if not o.get("removed") and not o.get("hidden") and due(o) > 0]
+    todo.sort(key=lambda o: (district_of(o) not in fast, -due(o)))
     todo = todo[:per_run]
     if not todo:
         return
@@ -1386,7 +1421,8 @@ def build_site(cfg, db):
     if av and not av.startswith("http") and (ROOT / av).exists():  # своё фото, загруженное в хранилище
         import shutil
         shutil.copyfile(ROOT / av, DOCS / pathlib.Path(av).name)
-    shown = [o for o in db["objects"].values() if cfg.get("site_all_floors") or floor_ok(cfg, o)]
+    shown = [o for o in db["objects"].values()
+             if (cfg.get("site_all_floors") or floor_ok(cfg, o)) and not o.get("hidden")]
     active = [o for o in shown if not o.get("removed")]
     keep = {f'{o["num"]}.html' for o in shown}
     for f in (DOCS / "o").glob("*.html"):  # убираем страницы отфильтрованных объявлений
@@ -1518,7 +1554,7 @@ def build_admin(cfg, db, base):
         return
     items = []
     for o in db["objects"].values():
-        if not cfg.get("site_all_floors") and not floor_ok(cfg, o):
+        if (not cfg.get("site_all_floors") and not floor_ok(cfg, o)) or o.get("hidden"):
             continue
         p, unit = price_view(o)
         items.append({
@@ -1726,6 +1762,10 @@ def main():
     db = load_db()
     base = site_url(cfg)
     load_rates(db)
+    try:
+        channel_commands(cfg, db)
+    except Exception as ex:  # noqa — команды не должны ломать сбор
+        log(f"команды в канале: ошибка {ex}")
 
     if SITE_ONLY:
         build_site(cfg, db)
