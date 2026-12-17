@@ -742,9 +742,20 @@ def ago_ua(created):
     return txt, m < 120
 
 
+def rent_chat(cfg):
+    """Отдельный канал для аренды (если задан в config.json → telegram_rent_chat)."""
+    return str(cfg.get("telegram_rent_chat") or os.environ.get("TG_RENT_CHAT_ID") or "").strip()
+
+
+def chat_for(cfg, o):
+    if is_rent(o) and rent_chat(cfg):
+        return rent_chat(cfg)
+    return os.environ.get("TG_CHAT_ID")
+
+
 def post_to_channel(cfg, o, seller_phone, card_url, dup_of):
     """Сообщение в стиле Findly: альбом фото, под ним короткая карточка."""
-    chat = os.environ.get("TG_CHAT_ID")
+    chat = chat_for(cfg, o)
     if not chat and not DRY:
         log("  нет TG_CHAT_ID — пропускаю отправку")
         return None
@@ -793,6 +804,8 @@ def post_to_channel(cfg, o, seller_phone, card_url, dup_of):
 
 def tg_allowed(cfg, o):
     """Аренду можно не присылать в Telegram (она всё равно есть на сайте и в Базе)."""
+    if is_rent(o) and rent_chat(cfg):
+        return True
     return not (is_rent(o) and not cfg.get("telegram_rent", True))
 
 
@@ -800,7 +813,7 @@ def notify(o, text):
     """Короткое сообщение в канал ответом на исходное объявление (если знаем его)."""
     if not tg_allowed(CFG, o) or o.get("tg") is False:
         return
-    chat = os.environ.get("TG_CHAT_ID")
+    chat = chat_for(CFG, o)
     params = dict(chat_id=chat, text=text, parse_mode="HTML", disable_web_page_preview=True)
     if o.get("msg_id"):
         params["reply_parameters"] = {"message_id": o["msg_id"], "allow_sending_without_reply": True}
@@ -1251,7 +1264,7 @@ return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img 
 
 INDEX_JS = r"""
 const $=id=>document.getElementById(id);let lim=24;const R=new Set();let DL='s';
-const F=['mn','mx','sn','sx','ln','lx','fb','ds','q','so'],C=['nf','nl'];
+const F=['mn','mx','sn','sx','ln','lx','fb','fx','ds','q','so'],C=['nf','nl'];
 const num=id=>+$(id).value||0;
 (()=>{const v=[...new Set(D.map(o=>o.ds).filter(Boolean))].sort();if(v.length<2){$('dsl').style.display='none';}
  v.forEach(x=>{const o=document.createElement('option');o.value=o.textContent=x;$('ds').appendChild(o);});})();
@@ -1260,10 +1273,10 @@ if(!(hasS&&hasR))$('tabs').style.display='none';if(!hasS)DL='r';
 function setDL(v){DL=v;document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.dl===v));$('pl').firstChild.textContent=v==='r'?'Ціна, грн/міс':'Ціна, $';}
 function save(){const p=new URLSearchParams();if(hasS&&hasR&&DL==='r')p.set('dl','r');F.forEach(k=>{if($(k).value&&!(k==='so'&&$(k).value==='new'))p.set(k,$(k).value)});C.forEach(k=>{if($(k).checked)p.set(k,1)});if(R.size)p.set('r',[...R].join(','));history.replaceState(null,'',p.toString()?'#'+p:location.pathname);}
 function load(){const p=new URLSearchParams(location.hash.slice(1));if(p.get('dl')==='r'&&hasR)DL='r';F.forEach(k=>{if(p.get(k))$(k).value=p.get(k)});C.forEach(k=>{$(k).checked=!!p.get(k)});(p.get('r')||'').split(',').filter(Boolean).forEach(r=>R.add(r));document.querySelectorAll('#rooms button').forEach(b=>b.classList.toggle('on',R.has(b.dataset.r)));setDL(DL);}
-function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),ds=$('ds').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked;
+function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),fx=num('fx'),ds=$('ds').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked;
 let L=D.filter(o=>o.dl===DL&&(!ds||o.ds===ds)&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
  &&(!mn||(o.p&&o.p>=mn))&&(!mx||(o.p&&o.p<=mx))&&(!sn||(o.s&&o.s>=sn))&&(!sx||(o.s&&o.s<=sx))
- &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
+ &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!fx||(o.f&&o.f<=fx))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
  &&(!s||(('№'+o.n+' '+o.n+' '+o.t+' '+o.a+' '+o.c.join(' ')).toLowerCase().includes(s))));
 const so=$('so').value,big=1e12,pm=o=>o.p&&o.s?o.p/o.s:big;
 L.sort({new:(a,b)=>b.n-a.n,pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a.p||0),m2:(a,b)=>pm(a)-pm(b),sd:(a,b)=>(b.s||0)-(a.s||0),sa:(a,b)=>(a.s||big)-(b.s||big)}[so]);
@@ -1315,7 +1328,7 @@ def build_index(cfg, objs):
   <label id="pl">Ціна, $<span><input id="mn" type="number" inputmode="numeric" placeholder="від"><input id="mx" type="number" inputmode="numeric" placeholder="до"></span></label>
   <label>Площа, м²<span><input id="sn" type="number" inputmode="numeric" placeholder="від"><input id="sx" type="number" inputmode="numeric" placeholder="до"></span></label>
   <label>Поверх<span><input id="ln" type="number" inputmode="numeric" placeholder="від"><input id="lx" type="number" inputmode="numeric" placeholder="до"></span></label>
-  <label>Поверховість<span><select id="fb"><option value="">будь-яка</option><option value="9">від 9</option><option value="12">від 12</option><option value="16">від 16</option></select></span></label>
+  <label>Поверховість будинку<span><select id="fb"><option value="">від</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option><option value="21">21</option><option value="22">22</option><option value="23">23</option><option value="24">24</option><option value="25">25</option></select><select id="fx"><option value="">до</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option><option value="21">21</option><option value="22">22</option><option value="23">23</option><option value="24">24</option><option value="25">25</option></select></span></label>
  </div>
  <div class="frow">
   <label id="dsl">Район<span><select id="ds"><option value="">усі райони</option></select></span></label>
@@ -1373,7 +1386,7 @@ def build_site(cfg, db):
     if av and not av.startswith("http") and (ROOT / av).exists():  # своё фото, загруженное в хранилище
         import shutil
         shutil.copyfile(ROOT / av, DOCS / pathlib.Path(av).name)
-    shown = [o for o in db["objects"].values() if floor_ok(cfg, o)]
+    shown = [o for o in db["objects"].values() if cfg.get("site_all_floors") or floor_ok(cfg, o)]
     active = [o for o in shown if not o.get("removed")]
     keep = {f'{o["num"]}.html' for o in shown}
     for f in (DOCS / "o").glob("*.html"):  # убираем страницы отфильтрованных объявлений
@@ -1505,7 +1518,7 @@ def build_admin(cfg, db, base):
         return
     items = []
     for o in db["objects"].values():
-        if not floor_ok(cfg, o):
+        if not cfg.get("site_all_floors") and not floor_ok(cfg, o):
             continue
         p, unit = price_view(o)
         items.append({
@@ -1576,7 +1589,7 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
    <label id="pl">Цена<span><input id="mn" type="number" inputmode="numeric" placeholder="от"><input id="mx" type="number" inputmode="numeric" placeholder="до"></span></label>
    <label>Площадь, м²<span><input id="sn" type="number" inputmode="numeric" placeholder="от"><input id="sx" type="number" inputmode="numeric" placeholder="до"></span></label>
    <label>Этаж<span><input id="ln" type="number" inputmode="numeric" placeholder="от"><input id="lx" type="number" inputmode="numeric" placeholder="до"></span></label>
-   <label>Этажность<span><select id="fb"><option value="">любая</option><option value="9">от 9</option><option value="12">от 12</option><option value="16">от 16</option></select></span></label>
+   <label>Этажность дома<span><select id="fb"><option value="">от</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option><option value="21">21</option><option value="22">22</option><option value="23">23</option><option value="24">24</option><option value="25">25</option></select><select id="fx"><option value="">до</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option><option value="21">21</option><option value="22">22</option><option value="23">23</option><option value="24">24</option><option value="25">25</option></select></span></label>
   </div>
   <div class="frow">
    <label>Кто продаёт<span><select id="kk"><option value="">все</option><option value="owner">👤 владелец</option><option value="agent">🏢 риелтор</option><option value="none">❔ не указано</option></select></span></label>
@@ -1607,7 +1620,7 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <script>
 const BASE='__BASE__';
 const $=id=>document.getElementById(id);let D=[],lim=30,DL='';const R=new Set();
-const F=['mn','mx','sn','sx','ln','lx','fb','kk','sr','pd','ds','st','q','so'],C=['nf','nl'];
+const F=['mn','mx','sn','sx','ln','lx','fb','fx','kk','sr','pd','ds','st','q','so'],C=['nf','nl'];
 const fmt=v=>Number(v).toLocaleString('ru-RU');
 const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const num=id=>+$(id).value||0;
@@ -1660,11 +1673,11 @@ ${o.rm?'':`<label class="pick"><input type="checkbox" data-sel="${o.n}" ${SEL.ha
 ${o.ph?`<div style="margin-top:6px">☎️ <a href="tel:${esc(o.ph)}"><b>${esc(o.ph)}</b></a> ${esc(o.sn)}</div>`:o.sn?`<div class="note" style="margin-top:6px">Продавец: ${esc(o.sn)}</div>`:''}
 <div class="acts"><a class="pri" href="${esc(o.url)}" target="_blank" rel="noreferrer">Оригинал ↗</a><button data-cl="${esc(o.cl)}">📋 Ссылка клиенту</button><a href="${esc(o.cl)}" target="_blank">👁</a></div></div></div>`}
 function selbar(){const n=SEL.size;$('selbar').style.display=n?'block':'none';$('selc').textContent='В подборке: '+n;st.set('kvsel',JSON.stringify([...SEL]));}
-function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),kk=$('kk').value,sr=$('sr').value,pd=num('pd'),dsv=$('ds').value,stt=$('st').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked,now=Date.now();
+function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),fx=num('fx'),kk=$('kk').value,sr=$('sr').value,pd=num('pd'),dsv=$('ds').value,stt=$('st').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked,now=Date.now();
 let L=D.filter(o=>(!DL||o.dl===DL)&&(!dsv||o.ds===dsv)&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
  &&(stt==='all'||(stt==='rm'?o.rm:stt==='down'?(!o.rm&&o.hs&&o.hs.length&&o.p<o.hs[0][1]):!o.rm))
  &&(!mn||(o.p&&o.p>=mn))&&(!mx||(o.p&&o.p<=mx))&&(!sn||(o.s&&o.s>=sn))&&(!sx||(o.s&&o.s<=sx))
- &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
+ &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!fx||(o.f&&o.f<=fx))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
  &&(!kk||(kk==='none'?!o.k:o.k===kk))&&(!sr||o.src===sr)&&(!pd||(now-Date.parse(o.d))<=pd*3600000)
  &&(!s||(('#к'+o.n+' к'+o.n+' '+o.n+' '+o.t+' '+o.a+' '+o.c.join(' ')+' '+o.ph+' '+o.sn).toLowerCase().includes(s))));
 const so=$('so').value,big=1e12,pm=o=>o.p&&o.s?o.p/o.s:big;
@@ -1769,6 +1782,8 @@ def main():
             if new_total >= limit:
                 break
             key = listing_key(code, link)
+            if cfg.get("site_all_floors") and not db.get("floors_reset"):
+                db["skipped"], db["floors_reset"] = [], True
             if key in db["objects"] or key in db.setdefault("skipped", []):
                 continue
             try:
@@ -1781,7 +1796,7 @@ def main():
             if not d["title"]:
                 log(f"  {link}: не удалось разобрать")
                 continue
-            if not floor_ok(cfg, d):
+            if not floor_ok(cfg, d) and not cfg.get("site_all_floors"):
                 log(f"  пропуск (дом {building_floors(d)} эт.): {d['title'][:60]}")
                 db["skipped"].append(key)
                 db["skipped"] = db["skipped"][-5000:]
@@ -1803,7 +1818,9 @@ def main():
                 sigs[sig] = num
             card = f"{base}/o/{num}.html"
             log(f"  + #к{num} {d['title'][:70]} | {d['price']} {d['currency']} | тел: {d['seller_phone'] or '—'}")
-            if telegram_on and tg_allowed(cfg, o) and too_old_for_tg(cfg, o):
+            if telegram_on and tg_allowed(cfg, o) and not floor_ok(cfg, o):
+                log(f"    в канал не шлю: дом {building_floors(o)} эт. (только на сайт)")
+            elif telegram_on and tg_allowed(cfg, o) and too_old_for_tg(cfg, o):
                 age = age_minutes(o.get("created")) or 0
                 log(f"    в канал не шлю: создано {age // 1440} дн {age % 1440 // 60} ч назад, "
                     f"обновлено {d.get('refreshed') or '?'} — это старое поднятое объявление")
