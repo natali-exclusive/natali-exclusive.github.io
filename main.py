@@ -1172,14 +1172,29 @@ footer{color:var(--mute);font-size:13px;text-align:center;padding:20px 0 34px}
 .gal{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;border-radius:18px;margin-top:20px}
 .gal img{height:420px;max-width:92%;object-fit:cover;border-radius:18px;scroll-snap-align:start;background:#dfe5ee;flex:0 0 auto}
 @media(max-width:720px){.gal img{height:270px}.prof h1{font-size:26px}.stat b{font-size:24px}}
-.obj{display:grid;grid-template-columns:1fr 340px;gap:22px;margin-top:20px;align-items:start}
-@media(max-width:860px){.obj{grid-template-columns:1fr}}
+.obj{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;margin-top:20px;align-items:start}
+@media(max-width:860px){.obj{grid-template-columns:minmax(0,1fr)}}
 .panel{background:var(--card);border-radius:18px;padding:20px;border:1px solid var(--line)}
 .side{position:sticky;top:80px}.side .price{font-size:30px}.side .msg{flex-direction:column}.side .mbtn{justify-content:center}
 .params{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin:14px 0}
 .pr{background:var(--bg);border-radius:12px;padding:10px 12px}.pr span{display:block;color:var(--mute);font-size:13px}.pr b{font-size:15px}
 .desc{white-space:pre-line}.note{color:var(--mute);font-size:14px}
 .big-no{display:inline-block;background:var(--acc2);color:var(--acc);font-weight:800;border-radius:10px;padding:4px 12px}
+h1,h2,.ttl,.desc,.addr,.pr b{overflow-wrap:anywhere}
+@media(max-width:480px){.top .call .pn{display:none}.top .call{background:var(--ok);color:#fff;padding:8px 12px;border-radius:10px}.top .call:after{content:"Подзвонити"}.brand span{max-width:150px}}
+.cta{display:inline-flex;align-items:center;gap:8px;margin-top:16px;background:#fff;color:var(--ink);font-weight:800;padding:12px 18px;border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.2)}
+.services.cut .svc:nth-child(n+7){display:none}
+.morebtn{margin-top:10px;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:15px;font-weight:600;cursor:pointer}
+.xtog{display:none}
+@media(max-width:720px){.xf{display:none}.xf.open{display:flex}.xtog{display:inline-block}}
+.fresh-b{position:absolute;left:12px;top:42px;background:var(--ok);color:#fff;font-size:12px;font-weight:700;padding:4px 10px;border-radius:8px}
+.mprice{display:none;font-size:26px;font-weight:800;margin:4px 0 2px}
+@media(max-width:860px){.mprice{display:block}}
+.sbar{display:none}
+@media(max-width:860px){.sbar{display:flex;gap:8px;position:fixed;left:0;right:0;bottom:0;z-index:30;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:rgba(255,255,255,.96);backdrop-filter:blur(8px);border-top:1px solid var(--line)}
+ .sbar .mbtn{flex:1;justify-content:center;padding:12px 10px}body.hasbar{padding-bottom:78px}}
+.share{border:1px solid var(--line);background:#fff;border-radius:10px;padding:5px 12px;font-size:14px;font-weight:600;cursor:pointer;float:right}
+.sim{margin:30px 0 0}.sim .grid{margin-top:4px}
 """
 
 
@@ -1195,6 +1210,21 @@ CSS += """
 .pick-head{background:linear-gradient(135deg,#0f1b2d 0%,#1e3a8a 100%);color:#fff;padding:34px 0 30px}
 .pick-head h1{margin:0 0 6px;font-size:30px}.pick-head p{margin:0;opacity:.85}
 """
+
+
+def sbar(cfg, num):
+    """Закреплённая внизу панель на телефоне: позвонить и написать."""
+    a = agent(cfg)
+    text = urllib.parse.quote(f"Добрий день! Цікавить об'єкт №{num}")
+    b = []
+    if a["phones"]:
+        b.append(f'<a class="mbtn call" href="tel:+{digits(a["phones"][0])}">{icon("phone")} Подзвонити</a>')
+    if a.get("telegram"):
+        tgu = str(a["telegram"]).lstrip("@").replace("https://t.me/", "")
+        b.append(f'<a class="mbtn tg" href="https://t.me/{e(tgu)}?text={text}">{icon("tg")} Написати</a>')
+    elif a.get("viber") and digits(a["viber"]):
+        b.append(f'<a class="mbtn vb" href="viber://chat?number=%2B{digits(a["viber"])}">{icon("viber")} Viber</a>')
+    return (f'<div class="sbar">{"".join(b)}</div><script>document.body.classList.add("hasbar")</script>') if b else ""
 
 
 def msg_buttons(cfg, num=None, socials=False):
@@ -1232,7 +1262,7 @@ def contact_card(cfg, num=None, root=""):
 def page_shell(cfg, title, body, desc="", image="", root=""):
     a = agent(cfg)
     og = f'<meta property="og:image" content="{e(image)}">' if image else ""
-    call = (f'<a class="call" href="tel:+{digits(a["phones"][0])}">{icon("phone", 16)} {e(nice_phone(a["phones"][0]))}</a>'
+    call = (f'<a class="call" href="tel:+{digits(a["phones"][0])}">{icon("phone", 16)} <span class="pn">{e(nice_phone(a["phones"][0]))}</span></a>'
             if a["phones"] else "")
     return f"""<!doctype html><html lang="uk"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1293,7 +1323,41 @@ def floor_of(o):
     return None
 
 
-def build_card(cfg, o):
+_SIM = {}
+
+
+def similar(o, pool, k=4):
+    """Похожие: та же сделка и район, ближе по комнатам и цене (группы считаются один раз)."""
+    key = id(pool)
+    if _SIM.get("key") != key:
+        groups = {}
+        for x in pool:
+            if x.get("removed") or x.get("hidden"):
+                continue
+            groups.setdefault((is_rent(x), district_of(x)), []).append((x, rooms_of(x), price_view(x)[0] or 0))
+        _SIM.clear()
+        _SIM.update(key=key, groups=groups)
+    p0, r0 = price_view(o)[0] or 0, rooms_of(o)
+    cands = [c for c in _SIM["groups"].get((is_rent(o), district_of(o)), []) if c[0] is not o]
+    def score(c):
+        return (0 if c[1] == r0 else 1) + (abs(c[2] - p0) / p0 if p0 and c[2] else 3)
+    return [c[0] for c in sorted(cands, key=score)[:k]]
+
+
+def sim_html(objs):
+    out = []
+    for x in objs:
+        p, unit = price_view(x)
+        pr = (f"{p:,.0f}".replace(",", " ") + (" грн/міс" if unit == "грн" else " $")) if p else "Ціна за запитом"
+        img = (x.get("photos") or [""])[0]
+        out.append(f'<a class="item" href="{x["num"]}.html"><div class="ph">'
+                   + (f'<img src="{e(img)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility=&quot;hidden&quot;">' if img else "")
+                   + f'<span class="no">№{x["num"]}</span></div><div class="ib"><div class="price">{e(pr)}</div>'
+                   f'<div class="ttl">{e(x["title"])}</div><div class="addr">{e(x.get("address", ""))}</div></div></a>')
+    return f'<div class="sim"><h2>Схожі об\'єкти</h2><div class="grid">{"".join(out)}</div></div>' if out else ""
+
+
+def build_card(cfg, o, pool=None):
     rent = is_rent(o)
     price = price_str(o, ua=True)
     imgs = "".join(f'<img src="{e(u)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility=&quot;hidden&quot;">'
@@ -1316,7 +1380,9 @@ def build_card(cfg, o):
 <div>
  <div class="panel">
   <span class="big-no">Об'єкт №{o["num"]}</span> <span class="chip">{"Оренда" if rent else "Продаж"}</span>
+  <button class="share" type="button" onclick="const u=location.href;navigator.share?navigator.share({{title:document.title,url:u}}).catch(()=>{{}}):navigator.clipboard.writeText(u).then(()=>this.textContent='✓ Скопійовано')">↗ Поділитися</button>
   <h1 style="font-size:26px;line-height:1.25;margin:12px 0 6px">{e(o["title"])}</h1>
+  <div class="mprice">{e(price)}</div>
   {f'<div class="addr">{icon("pin", 16)} {e(o["address"])}</div>' if o.get("address") else ''}
   <div class="chips">{chips}</div>
   {f'<div class="params">{params}</div>' if params else ''}
@@ -1329,9 +1395,11 @@ def build_card(cfg, o):
  {msg_buttons(cfg, o["num"])}
 </aside>
 </div>
+{sim_html(similar(o, pool or []))}
 <div id="contact">{contact_card(cfg, o["num"], root="../")}</div>
 <p style="text-align:center"><a href="../index.html#objects">← Усі об'єкти</a></p>
-</div>"""
+</div>
+{sbar(cfg, o["num"])}"""
     title = f'№{o["num"]} · {params_line(o) or o["title"]} · {price}'
     return page_shell(cfg, title, body, desc, (o.get("photos") or [""])[0], root="../")
 
@@ -1352,6 +1420,7 @@ def public_items(objs):
             "p": p, "u": unit, "dl": "r" if is_rent(o) else "s",
             "i": (o.get("photos") or [""])[0], "r": rooms_of(o), "c": card_chips(o),
             "f": building_floors(o), "s": area_of(o), "l": floor_of(o), "ds": district_of(o),
+            "cr": o.get("created") or o.get("added") or "",
         })
     return items
 
@@ -1362,7 +1431,7 @@ const fmt=v=>Number(v).toLocaleString('uk-UA');
 const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function card(o,base){base=base||'';const pr=o.p?(fmt(o.p)+(o.u==='грн'?' грн/міс':' $')):'Ціна за запитом';
 const pm=o.p&&o.s&&o.u==='$'?`<div class="note">${fmt(Math.round(o.p/o.s))} $/м²</div>`:'';
-return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Оренда':'Продаж'}</span><span class="no">№${o.n}</span></div><div class="ib"><div class="price">${pr}</div>${pm}<div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div><div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div></div></a>`}
+return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Оренда':'Продаж'}</span><span class="no">№${o.n}</span>${o.cr&&(Date.now()-Date.parse(o.cr))<86400000?'<span class="fresh-b">Нове</span>':''}</div><div class="ib"><div class="price">${pr}</div>${pm}<div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div><div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div></div></a>`}
 """
 
 INDEX_JS = r"""
@@ -1382,7 +1451,8 @@ let L=D.filter(o=>o.dl===DL&&(!ds||o.ds===ds)&&(!R.size||[...R].some(r=>r==='4'?
  &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!fx||(o.f&&o.f<=fx))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
  &&(!s||(('№'+o.n+' '+o.n+' '+o.t+' '+o.a+' '+o.c.join(' ')).toLowerCase().includes(s))));
 const so=$('so').value,big=1e12,pm=o=>o.p&&o.s?o.p/o.s:big;
-L.sort({new:(a,b)=>b.n-a.n,pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a.p||0),m2:(a,b)=>pm(a)-pm(b),sd:(a,b)=>(b.s||0)-(a.s||0),sa:(a,b)=>(a.s||big)-(b.s||big)}[so]);
+const ts=o=>Date.parse(o.cr)||0;
+L.sort({new:(a,b)=>(ts(b)-ts(a))||(b.n-a.n),pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a.p||0),m2:(a,b)=>pm(a)-pm(b),sd:(a,b)=>(b.s||0)-(a.s||0),sa:(a,b)=>(a.s||big)-(b.s||big)}[so]);
 $('cnt').textContent=L.length+' з '+D.filter(o=>o.dl===DL).length;
 $('g').innerHTML=L.slice(0,lim).map(o=>card(o)).join('')||'<p class="note">Нічого не знайдено — спробуйте змінити фільтри</p>';
 $('more').style.display=L.length>lim?'inline-block':'none';save();}
@@ -1390,7 +1460,11 @@ F.concat(C).forEach(x=>$(x).addEventListener('input',()=>{lim=24;draw();}));
 document.querySelectorAll('#rooms button').forEach(b=>b.onclick=()=>{const r=b.dataset.r;R.has(r)?R.delete(r):R.add(r);b.classList.toggle('on');lim=24;draw();});
 document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{setDL(b.dataset.dl);$('mn').value='';$('mx').value='';lim=24;draw();});
 $('rs').onclick=()=>{F.forEach(k=>$(k).value=k==='so'?'new':'');C.forEach(k=>$(k).checked=false);R.clear();document.querySelectorAll('#rooms button').forEach(b=>b.classList.remove('on'));lim=24;draw();};
-$('more').onclick=()=>{lim+=24;draw();};load();draw();
+$('more').onclick=()=>{lim+=24;draw();};
+$('xt').onclick=()=>{$('xf').classList.toggle('open');xcount();};
+function xcount(){const n=['sn','sx','ln','lx','fb','fx'].filter(k=>$(k).value).length+C.filter(k=>$(k).checked).length;
+ $('xt').textContent=($('xf').classList.contains('open')?'Менше фільтрів':'Більше фільтрів')+(n?' ('+n+')':'');}
+F.concat(C).forEach(x=>$(x).addEventListener('input',xcount));load();draw();xcount();
 """
 
 
@@ -1416,12 +1490,13 @@ def build_index(cfg, objs):
   <div class="role">{e(a["title"])}</div>
   <span class="badge-on">Активна</span>
   <div class="meta">{meta}</div>
+  <a class="cta" href="#objects">🏠 Дивитись об'єкти ({len(objs)})</a>
  </div>
 </div></div></div>
 <div class="wrap">
 <div class="stats" style="grid-template-columns:repeat({len(stats)},1fr)">{"".join(stats)}</div>
 {f'<section id="about"><h2>Спеціалізація</h2><div class="tags">{tags}</div></section>' if tags else '<div id="about"></div>'}
-{f'<section><h2>Послуги</h2><div class="services">{svcs}</div></section>' if svcs else ''}
+{(f'<section><h2>Послуги</h2><div class="services cut" id="svcs">{svcs}</div><button class="morebtn" onclick="document.getElementById(\'svcs\').classList.remove(\'cut\');this.remove()">Усі послуги ({len(a["services"])}) ↓</button></section>' if len(a["services"]) > 6 else f'<section><h2>Послуги</h2><div class="services">{svcs}</div></section>') if svcs else ''}
 <section><h2>Зв'язатися</h2>{msg_buttons(cfg, socials=True)}</section>
 <section id="objects"><h2>Актуальні об'єкти <span class="note" id="cnt"></span></h2>
 <div class="tabs" id="tabs"><button data-dl="s" class="on">Продаж</button><button data-dl="r">Оренда</button></div>
@@ -1429,17 +1504,20 @@ def build_index(cfg, objs):
  <div class="rooms" id="rooms"><b>Кімнат:</b><button data-r="1">1</button><button data-r="2">2</button><button data-r="3">3</button><button data-r="4">4+</button></div>
  <div class="frow">
   <label id="pl">Ціна, $<span><input id="mn" type="number" inputmode="numeric" placeholder="від"><input id="mx" type="number" inputmode="numeric" placeholder="до"></span></label>
+  <label id="dsl">Район<span><select id="ds"><option value="">усі райони</option></select></span></label>
+ </div>
+ <div class="frow">
+  <input id="q" class="qq" placeholder="Пошук: №, вулиця, ЖК, ремонт…">
+  <select id="so"><option value="new">Спочатку нові</option><option value="pa">Дешевші</option><option value="pd">Дорожчі</option><option value="m2">Дешевше за м²</option><option value="sd">Більша площа</option><option value="sa">Менша площа</option></select>
+  <button id="xt" class="rs xtog" type="button">Більше фільтрів</button>
+  <button id="rs" class="rs">Скинути</button>
+ </div>
+ <div class="frow xf" id="xf">
   <label>Площа, м²<span><input id="sn" type="number" inputmode="numeric" placeholder="від"><input id="sx" type="number" inputmode="numeric" placeholder="до"></span></label>
   <label>Поверх<span><input id="ln" type="number" inputmode="numeric" placeholder="від"><input id="lx" type="number" inputmode="numeric" placeholder="до"></span></label>
   <label>Поверховість будинку<span><select id="fb"><option value="">від</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option><option value="21">21</option><option value="22">22</option><option value="23">23</option><option value="24">24</option><option value="25">25</option></select><select id="fx"><option value="">до</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option><option value="21">21</option><option value="22">22</option><option value="23">23</option><option value="24">24</option><option value="25">25</option></select></span></label>
- </div>
- <div class="frow">
-  <label id="dsl">Район<span><select id="ds"><option value="">усі райони</option></select></span></label>
   <label class="ck"><input type="checkbox" id="nf"> Не перший</label>
   <label class="ck"><input type="checkbox" id="nl"> Не останній</label>
-  <input id="q" class="qq" placeholder="Пошук: №, вулиця, ЖК, ремонт…">
-  <select id="so"><option value="new">Спочатку нові</option><option value="pa">Дешевші</option><option value="pd">Дорожчі</option><option value="m2">Дешевше за м²</option><option value="sd">Більша площа</option><option value="sa">Менша площа</option></select>
-  <button id="rs" class="rs">Скинути</button>
  </div>
 </div>
 <div class="grid" id="g"></div>
@@ -1496,7 +1574,7 @@ def build_site(cfg, db):
         if f.name not in keep:
             f.unlink()
     for o in shown:  # у проданных страница остаётся, но с пометкой «продано»
-        (DOCS / "o" / f'{o["num"]}.html').write_text(build_card(cfg, o), "utf-8")
+        (DOCS / "o" / f'{o["num"]}.html').write_text(build_card(cfg, o, active), "utf-8")
     (DOCS / "index.html").write_text(build_index(cfg, active), "utf-8")
     (DOCS / "podborka.html").write_text(build_podborka(cfg, active), "utf-8")
     write_hidden(db)
