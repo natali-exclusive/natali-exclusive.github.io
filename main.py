@@ -1001,6 +1001,20 @@ def recheck(cfg, db):
 # ---------------------------------------------------------------- сайт
 
 
+PETS_NEG = re.compile(r"без\s+(домашн\w*\s+)?(животн|тварин)|не\s*(можно|можна|допуска\w*|разреш\w*)\s+(с\s+|з\s+|зі\s+)?(животн|тварин)|(животн|тварин)\w*\s+(не\s+)?(нельзя|не\s*можна|не\s+допуска|заборон|запрещ)|(заборон|запрещ)\w*\s+(з\s+|с\s+|зі\s+)?(животн|тварин)|no\s+pets", re.I)
+PETS_POS = re.compile(r"(?:^|\s)(с|з|зі|із)\s+(домашн\w*\s+)?(животн|тварин)|допуска\w*\s+(с\s+|з\s+)?(животн|тварин)|можна\s+з\s+тварин|можно\s+с\s+животн|pets\s+allowed", re.I)
+
+
+def pets_of(o):
+    """1 — можно с животными, 0 — нельзя, None — в объявлении не написано."""
+    text = f'{o.get("title", "")} {o.get("description", "")}'
+    if PETS_NEG.search(text):
+        return 0
+    if PETS_POS.search(text):
+        return 1
+    return None
+
+
 def building_floors(o):
     """Сколько этажей в доме (None, если неизвестно)."""
     p = o.get("params") or {}
@@ -1437,7 +1451,7 @@ def public_items(objs):
             "n": o["num"], "t": o["title"][:90], "a": o.get("address", ""),
             "p": p, "u": unit, "dl": "r" if is_rent(o) else "s",
             "i": (o.get("photos") or [""])[0], "r": rooms_of(o), "c": card_chips(o),
-            "f": building_floors(o), "s": area_of(o), "l": floor_of(o), "ds": district_of(o),
+            "f": building_floors(o), "s": area_of(o), "l": floor_of(o), "ds": district_of(o), "pt": pets_of(o),
             "cr": o.get("created") or o.get("added") or "",
         })
     return items
@@ -1454,7 +1468,7 @@ return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img 
 
 INDEX_JS = r"""
 const $=id=>document.getElementById(id);let lim=24;const R=new Set();let DL='s';
-const F=['mn','mx','sn','sx','ln','lx','fb','fx','ds','q','so'],C=['nf','nl'];
+const F=['mn','mx','sn','sx','ln','lx','fb','fx','pt','ds','q','so'],C=['nf','nl'];
 const num=id=>+$(id).value||0;
 (()=>{const v=[...new Set(D.map(o=>o.ds).filter(Boolean))].sort();if(v.length<2){$('dsl').style.display='none';}
  v.forEach(x=>{const o=document.createElement('option');o.value=o.textContent=x;$('ds').appendChild(o);});})();
@@ -1463,8 +1477,8 @@ if(!(hasS&&hasR))$('tabs').style.display='none';if(!hasS)DL='r';
 function setDL(v){DL=v;document.querySelectorAll('#tabs button').forEach(b=>b.classList.toggle('on',b.dataset.dl===v));$('pl').firstChild.textContent=v==='r'?'Ціна, грн/міс':'Ціна, $';}
 function save(){const p=new URLSearchParams();if(hasS&&hasR&&DL==='r')p.set('dl','r');F.forEach(k=>{if($(k).value&&!(k==='so'&&$(k).value==='new'))p.set(k,$(k).value)});C.forEach(k=>{if($(k).checked)p.set(k,1)});if(R.size)p.set('r',[...R].join(','));history.replaceState(null,'',p.toString()?'#'+p:location.pathname);}
 function load(){const p=new URLSearchParams(location.hash.slice(1));if(p.get('dl')==='r'&&hasR)DL='r';F.forEach(k=>{if(p.get(k))$(k).value=p.get(k)});C.forEach(k=>{$(k).checked=!!p.get(k)});(p.get('r')||'').split(',').filter(Boolean).forEach(r=>R.add(r));document.querySelectorAll('#rooms button').forEach(b=>b.classList.toggle('on',R.has(b.dataset.r)));setDL(DL);}
-function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),fx=num('fx'),ds=$('ds').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked;
-let L=D.filter(o=>o.dl===DL&&(!ds||o.ds===ds)&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
+function draw(){const mn=num('mn'),mx=num('mx'),sn=num('sn'),sx=num('sx'),ln=num('ln'),lx=num('lx'),fb=num('fb'),fx=num('fx'),ds=$('ds').value,ptv=$('pt').value,s=$('q').value.trim().toLowerCase(),nf=$('nf').checked,nl=$('nl').checked;
+let L=D.filter(o=>o.dl===DL&&(!ds||o.ds===ds)&&(!ptv||o.pt===+ptv)&&(!R.size||[...R].some(r=>r==='4'?+o.r>=4:o.r===r))
  &&(!mn||(o.p&&o.p>=mn))&&(!mx||(o.p&&o.p<=mx))&&(!sn||(o.s&&o.s>=sn))&&(!sx||(o.s&&o.s<=sx))
  &&(!ln||(o.l&&o.l>=ln))&&(!lx||(o.l&&o.l<=lx))&&(!fb||(o.f&&o.f>=fb))&&(!fx||(o.f&&o.f<=fx))&&(!nf||(o.l&&o.l>1))&&(!nl||(o.l&&o.f&&o.l<o.f))
  &&(!s||(('№'+o.n+' '+o.n+' '+o.t+' '+o.a+' '+o.c.join(' ')).toLowerCase().includes(s))));
@@ -1480,7 +1494,7 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{setDL(b.data
 $('rs').onclick=()=>{F.forEach(k=>$(k).value=k==='so'?'new':'');C.forEach(k=>$(k).checked=false);R.clear();document.querySelectorAll('#rooms button').forEach(b=>b.classList.remove('on'));lim=24;draw();};
 $('more').onclick=()=>{lim+=24;draw();};
 $('xt').onclick=()=>{$('xf').classList.toggle('open');xcount();};
-function xcount(){const n=['sn','sx','ln','lx','fb','fx'].filter(k=>$(k).value).length+C.filter(k=>$(k).checked).length;
+function xcount(){const n=['sn','sx','ln','lx','fb','fx','pt'].filter(k=>$(k).value).length+C.filter(k=>$(k).checked).length;
  $('xt').textContent=($('xf').classList.contains('open')?'Менше фільтрів':'Більше фільтрів')+(n?' ('+n+')':'');}
 F.concat(C).forEach(x=>$(x).addEventListener('input',xcount));load();draw();xcount();
 """
@@ -1535,6 +1549,7 @@ def build_index(cfg, objs):
   <label>Поверх<span><input id="ln" type="number" inputmode="numeric" placeholder="від"><input id="lx" type="number" inputmode="numeric" placeholder="до"></span></label>
   <label>Поверховість будинку<span><select id="fb"><option value="">від</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option><option value="21">21</option><option value="22">22</option><option value="23">23</option><option value="24">24</option><option value="25">25</option></select><select id="fx"><option value="">до</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13">13</option><option value="14">14</option><option value="15">15</option><option value="16">16</option><option value="17">17</option><option value="18">18</option><option value="19">19</option><option value="20">20</option><option value="21">21</option><option value="22">22</option><option value="23">23</option><option value="24">24</option><option value="25">25</option></select></span></label>
   <label class="ck"><input type="checkbox" id="nf"> Не перший</label>
+  <label>Тварини<span><select id="pt"><option value="">не важливо</option><option value="1">можна з тваринами</option><option value="0">без тварин</option></select></span></label>
   <label class="ck"><input type="checkbox" id="nl"> Не останній</label>
  </div>
 </div>
