@@ -1273,7 +1273,7 @@ def contact_card(cfg, num=None, root=""):
     return f"""<div class="contact">
 {ava_html(a, "ava", root)}
 <div><h3>{e(a["name"])}</h3><p>{e(sub)}</p><p>{phones}</p></div>
-{msg_buttons(cfg, num)}
+{msg_buttons(cfg, num, socials=True)}
 </div>"""
 
 
