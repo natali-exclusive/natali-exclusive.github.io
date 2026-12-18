@@ -79,6 +79,7 @@ h1,h2,.ttl,.desc,.addr,.pr b{overflow-wrap:anywhere}
 .morebtn{margin-top:10px;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:15px;font-weight:600;cursor:pointer}
 .xtog{display:none}
 @media(max-width:720px){.xf{display:none}.xf.open{display:flex}.xtog{display:inline-block}}
+.ebb{display:inline-block;margin:6px 0 2px;font-size:12.5px;font-weight:700;padding:3px 9px;border-radius:8px;text-decoration:none}.ebb.ok{background:#e7f6ec;color:#1b7a3a}.ebb.wait{background:#fff4e0;color:#9a5b00}
 .fresh-b{position:absolute;left:12px;top:42px;background:var(--ok);color:#fff;font-size:12px;font-weight:700;padding:4px 10px;border-radius:8px}
 .mprice{display:none;font-size:26px;font-weight:800;margin:4px 0 2px}
 @media(max-width:860px){.mprice{display:block}}
@@ -105,6 +106,7 @@ h1,h2,.ttl,.desc,.addr,.pr b{overflow-wrap:anywhere}
 .err{color:#dc2626;font-size:14px;min-height:20px}
 .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0 12px}
 .bar h1{margin:0;font-size:24px;margin-right:auto}
+.ebb{display:inline-block;margin:6px 0 2px;font-size:12.5px;font-weight:700;padding:3px 9px;border-radius:8px;text-decoration:none}.ebb.ok{background:#e7f6ec;color:#1b7a3a}.ebb.wait{background:#fff4e0;color:#9a5b00}
 .kd{display:inline-flex;gap:4px;align-items:center;font-size:12px;font-weight:700;padding:3px 8px;border-radius:8px}
 .hbtn{padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px;font-weight:600;color:var(--ink)}
 .kd.owner{background:#dcfce7;color:#166534}.kd.agent{background:#fee2e2;color:#991b1b}.kd.none{background:#f1f5f9;color:#475569}
@@ -220,7 +222,7 @@ function hist(o){if(!o.hs||!o.hs.length)return'';const first=o.hs[0][1];if(!o.p|
 function card(o){const pm=o.p&&o.s&&o.un==='$'?fmt(Math.round(o.p/o.s))+' $/м²':'';const fresh=o.cr&&(Date.now()-Date.parse(o.cr))<7200000;
 return `<div class="item ${o.rm?'isrm':''} ${SEL.has(o.n)?'sel':''}"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Аренда':'Продажа'} · ${esc(o.src)}</span><span class="no">#к${o.n}</span>
 ${o.rm?'':`<label class="pick"><input type="checkbox" data-sel="${o.n}" ${SEL.has(o.n)?'checked':''}> В подборку</label>`}</div>
-<div class="ib"><div class="price">${o.p?fmt(o.p)+unit(o):'Цена ?'}</div>${pm?`<div class="note">${pm}</div>`:''}
+<div class="ib"><div class="price">${o.p?fmt(o.p)+unit(o):'Цена ?'}</div>${pm?`<div class="note">${pm}</div>`:''}${o.eb===1?`<a class="ebb ok" href="${esc(o.ebu)}" target="_blank" rel="noopener">✅ Есть в EasyBase</a>`:o.eb===0?'<div class="ebb wait">⏳ Ещё нет в EasyBase</div>':''}
 <div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div>
 <div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div>
 <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${o.rm?`<span class="kd rm">❌ снято ${ago(o.rm)}</span>`:''}${hist(o)}${KD[o.k]||KD['']} ${o.w?`<span class="note">${esc(o.w)}</span>`:''}</div>
