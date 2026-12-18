@@ -568,6 +568,111 @@ def find_links(page, pattern, base):
     return out
 
 
+# ------------------------------------------------------------ EasyBase (через публичную EasyHata)
+# EasyBase добавляет объявления примерно через 3 часа и только прошедшие модерацию.
+# Если объект нашёлся там — на сайте значок «✅ Є в EasyBase», если ещё нет — «⏳ Ще не в EasyBase».
+EB_API = "https://api.easybase.ua/v1/easyhata/public/realties/"
+EB_TR = str.maketrans("іїєґэыёʼ’'", "ииегеие   ")
+EB_SKIP = {"вулиц", "вулица", "улица", "проспе", "провул", "переул", "набере", "бульва", "шосе", "площа",
+           "район", "масив", "ж/м", "житлов", "жилмас", "узвиз", "спуск", "тупик", "алея", "линия"}
+
+
+def eb_slug(cfg):
+    """Поддомен риелтора на EasyHata: из config «easybase_slug» или ссылки agent.easyhata."""
+    if cfg.get("easybase_slug"):
+        return str(cfg["easybase_slug"])
+    m = re.match(r"https?://([a-z0-9\-]+)\.easyhata\.ua", str((cfg.get("agent") or {}).get("easyhata") or ""))
+    return m.group(1) if m else ""
+
+
+def eb_url(cfg, public_id):
+    return f"https://{eb_slug(cfg)}.easyhata.ua/realties/{public_id}"
+
+
+def eb_words(s):
+    s = re.sub(r"<[^>]+>", " ", str(s or "")).lower().translate(EB_TR)
+    return {w[:6] for w in re.findall(r"[a-zа-я0-9]{3,}", s)}
+
+
+def eb_find(cfg, o):
+    """public_id объекта в EasyBase или None. Совпасть должны: комнаты, этаж, этажность (если известна),
+    площадь (±1.5 м²), цена (±5%) и улица из EasyBase должна встречаться в тексте нашего объявления."""
+    r, fl, tot, ar = rooms_of(o), floor_of(o), building_floors(o), area_of(o)
+    price, unit = price_view(o)
+    if not (r and fl and ar and price):
+        return None
+    q = {"slug": eb_slug(cfg), "limit": 50, "business_type": "rent" if is_rent(o) else "sell", "rooms": r,
+         "floor_from": fl, "floor_to": fl,
+         "square_common_from": round(ar - 1.5, 1), "square_common_to": round(ar + 1.5, 1)}
+    if tot:
+        q.update(floors_from=tot, floors_to=tot)
+    res = json.loads(fetch(EB_API + "?" + urllib.parse.urlencode(q))).get("results") or []
+    ours = eb_words(f'{o.get("title", "")} {o.get("description", "")}')
+    want = "UAH" if unit == "грн" else "USD"
+    best = None
+    for c in res:
+        try:
+            cp = float(c.get("price") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not cp or str(c.get("currency") or "").upper() != want or abs(cp - price) / price > 0.05:
+            continue
+        street = {w for w in eb_words(c.get("street")) if len(w) >= 4 and w not in EB_SKIP and not w.isdigit()}
+        if not (street & ours):
+            continue
+        cw = eb_words(c.get("text"))
+        sim = len(ours & cw) / max(1, min(len(ours), len(cw)))
+        if not best or sim > best[0]:
+            best = (sim, c.get("public_id"))
+    return best[1] if best else None
+
+
+def eb_check(cfg, db):
+    """Ищем объекты в EasyBase: новые — каждый запуск первые eb_days дня, старые — один раз."""
+    if not eb_slug(cfg) or cfg.get("easybase") is False:
+        return
+    now = datetime.datetime.now(datetime.timezone.utc)
+    days, limit, again = float(cfg.get("eb_days", 3)), int(cfg.get("eb_per_run", 40)), int(cfg.get("eb_every_min", 20))
+
+    def ts(s):
+        try:
+            t = datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+            return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            return None
+
+    todo = []
+    for o in db["objects"].values():
+        if o.get("eb") or o.get("removed") or o.get("hidden"):
+            continue
+        added, last = ts(o.get("added")), ts(o.get("eb_t"))
+        if not last:
+            todo.append((0, -(o.get("num") or 0), o))  # ещё ни разу не проверяли — новые первыми
+        elif added and now - added < datetime.timedelta(days=days) and now - last > datetime.timedelta(minutes=again):
+            todo.append((1, last.timestamp(), o))
+    todo.sort(key=lambda x: x[:2])
+    found = 0
+    for _, _, o in todo[:limit]:
+        try:
+            pid = eb_find(cfg, o)
+        except Exception as ex:  # noqa — EasyBase недоступна: попробуем в следующий раз
+            log(f"EasyBase: ошибка {ex}")
+            break
+        o["eb_t"] = now_iso()
+        if pid:
+            o["eb"] = pid
+            found += 1
+            log(f"  EasyBase: #к{o['num']} есть ({eb_url(cfg, pid)})")
+        time.sleep(0.7)
+    if todo:
+        log(f"EasyBase: проверено {min(len(todo), limit)} из {len(todo)}, найдено {found}")
+
+
+def eb_state(o):
+    """1 — есть в EasyBase, 0 — проверяли, пока нет, None — ещё не проверяли."""
+    return 1 if o.get("eb") else (0 if o.get("eb_t") else None)
+
+
 # ------------------------------------------------------------ Telegram
 
 RENT_CHAT = {"id": ""}  # канал аренды (задаётся в main)
@@ -1238,6 +1343,7 @@ h1,h2,.ttl,.desc,.addr,.pr b{overflow-wrap:anywhere}
 .morebtn{margin-top:10px;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:15px;font-weight:600;cursor:pointer}
 .xtog{display:none}
 @media(max-width:720px){.xf{display:none}.xf.open{display:flex}.xtog{display:inline-block}}
+.ebb{display:inline-block;margin:6px 0 2px;font-size:12.5px;font-weight:700;padding:3px 9px;border-radius:8px;text-decoration:none}.ebb.ok{background:#e7f6ec;color:#1b7a3a}.ebb.wait{background:#fff4e0;color:#9a5b00}
 .fresh-b{position:absolute;left:12px;top:42px;background:var(--ok);color:#fff;font-size:12px;font-weight:700;padding:4px 10px;border-radius:8px}
 .mprice{display:none;font-size:26px;font-weight:800;margin:4px 0 2px}
 @media(max-width:860px){.mprice{display:block}}
@@ -1440,6 +1546,7 @@ def build_card(cfg, o, pool=None):
   <div class="mprice">{e(price)}</div>
   {f'<div class="addr">{icon("pin", 16)} {e(o["address"])}</div>' if o.get("address") else ''}
   <div class="chips">{chips}</div>
+  {eb_badge(cfg, o)}
   {f'<div class="params">{params}</div>' if params else ''}
  </div>
  {f'<div class="panel" style="margin-top:16px"><h2>Опис</h2><div class="desc">{e(desc)}</div></div>' if desc else ''}
@@ -1459,6 +1566,15 @@ def build_card(cfg, o, pool=None):
     return page_shell(cfg, title, body, desc, (o.get("photos") or [""])[0], root="../")
 
 
+def eb_badge(cfg, o):
+    st = eb_state(o)
+    if st == 1:
+        return f'<a class="ebb ok" href="{e(eb_url(cfg, o["eb"]))}" target="_blank" rel="noopener">✅ Є в EasyBase — перевірено модерацією</a>'
+    if st == 0:
+        return '<div class="ebb wait">⏳ Ще не в EasyBase (з\'являється там приблизно через 3 години після модерації)</div>'
+    return ""
+
+
 def district_of(o):
     if str(o.get("district") or "").strip():
         return str(o["district"]).strip()
@@ -1475,7 +1591,7 @@ def public_items(objs):
             "p": p, "u": unit, "dl": "r" if is_rent(o) else "s",
             "i": (o.get("photos") or [""])[0], "r": rooms_of(o), "c": card_chips(o),
             "f": building_floors(o), "s": area_of(o), "l": floor_of(o), "ds": district_of(o), "pt": pets_of(o),
-            "cr": o.get("created") or o.get("added") or "",
+            "cr": o.get("created") or o.get("added") or "", "eb": eb_state(o),
         })
     return items
 
@@ -1486,7 +1602,7 @@ const fmt=v=>Number(v).toLocaleString('uk-UA');
 const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function card(o,base){base=base||'';const pr=o.p?(fmt(o.p)+(o.u==='грн'?' грн/міс':' $')):'Ціна за запитом';
 const pm=o.p&&o.s&&o.u==='$'?`<div class="note">${fmt(Math.round(o.p/o.s))} $/м²</div>`:'';
-return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Оренда':'Продаж'}</span><span class="no">№${o.n}</span>${o.cr&&(Date.now()-Date.parse(o.cr))<86400000?'<span class="fresh-b">Нове</span>':''}</div><div class="ib"><div class="price">${pr}</div>${pm}<div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div><div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div></div></a>`}
+return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Оренда':'Продаж'}</span><span class="no">№${o.n}</span>${o.cr&&(Date.now()-Date.parse(o.cr))<86400000?'<span class="fresh-b">Нове</span>':''}</div><div class="ib"><div class="price">${pr}</div>${pm}${o.eb===1?'<div class="ebb ok">✅ Є в EasyBase</div>':o.eb===0?'<div class="ebb wait">⏳ Ще не в EasyBase</div>':''}<div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div><div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div></div></a>`}
 """
 
 INDEX_JS = r"""
@@ -1769,6 +1885,7 @@ def build_admin(cfg, db, base):
             "ph": o.get("seller_phone") or "", "sn": o.get("seller_name", ""),
             "rm": o.get("removed") or "", "hs": o.get("price_history") or [], "ds": district_of(o),
             "cl": f'{base}/o/{o["num"]}.html', "hd": 1 if o.get("hidden") else 0,
+            "eb": eb_state(o), "ebu": eb_url(cfg, o["eb"]) if o.get("eb") else "",
         })
     items.sort(key=lambda x: -x["n"])
     write_encrypted(data_file, items, pw)
@@ -1796,6 +1913,7 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 .err{color:#dc2626;font-size:14px;min-height:20px}
 .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0 12px}
 .bar h1{margin:0;font-size:24px;margin-right:auto}
+.ebb{display:inline-block;margin:6px 0 2px;font-size:12.5px;font-weight:700;padding:3px 9px;border-radius:8px;text-decoration:none}.ebb.ok{background:#e7f6ec;color:#1b7a3a}.ebb.wait{background:#fff4e0;color:#9a5b00}
 .kd{display:inline-flex;gap:4px;align-items:center;font-size:12px;font-weight:700;padding:3px 8px;border-radius:8px}
 .hbtn{padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px;font-weight:600;color:var(--ink)}
 .kd.owner{background:#dcfce7;color:#166534}.kd.agent{background:#fee2e2;color:#991b1b}.kd.none{background:#f1f5f9;color:#475569}
@@ -1911,7 +2029,7 @@ function hist(o){if(!o.hs||!o.hs.length)return'';const first=o.hs[0][1];if(!o.p|
 function card(o){const pm=o.p&&o.s&&o.un==='$'?fmt(Math.round(o.p/o.s))+' $/м²':'';const fresh=o.cr&&(Date.now()-Date.parse(o.cr))<7200000;
 return `<div class="item ${o.rm?'isrm':''} ${SEL.has(o.n)?'sel':''}"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Аренда':'Продажа'} · ${esc(o.src)}</span><span class="no">#к${o.n}</span>
 ${o.rm?'':`<label class="pick"><input type="checkbox" data-sel="${o.n}" ${SEL.has(o.n)?'checked':''}> В подборку</label>`}</div>
-<div class="ib"><div class="price">${o.p?fmt(o.p)+unit(o):'Цена ?'}</div>${pm?`<div class="note">${pm}</div>`:''}
+<div class="ib"><div class="price">${o.p?fmt(o.p)+unit(o):'Цена ?'}</div>${pm?`<div class="note">${pm}</div>`:''}${o.eb===1?`<a class="ebb ok" href="${esc(o.ebu)}" target="_blank" rel="noopener">✅ Есть в EasyBase</a>`:o.eb===0?'<div class="ebb wait">⏳ Ещё нет в EasyBase</div>':''}
 <div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div>
 <div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div>
 <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${o.rm?`<span class="kd rm">❌ снято ${ago(o.rm)}</span>`:''}${hist(o)}${KD[o.k]||KD['']} ${o.w?`<span class="note">${esc(o.w)}</span>`:''}</div>
@@ -2125,6 +2243,10 @@ def main():
         recheck(cfg, db)
     except Exception as ex:  # noqa — перепроверка не должна ломать основной сбор
         log(f"перепроверка: ошибка {ex}")
+    try:
+        eb_check(cfg, db)
+    except Exception as ex:  # noqa — EasyBase не должна ломать основной сбор
+        log(f"EasyBase: ошибка {ex}")
     today = datetime.date.today().isoformat()
     if problems and db.get("warned") != today:
         tg("sendMessage", chat_id=os.environ.get("TG_CHAT_ID"),
