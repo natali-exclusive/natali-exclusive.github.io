@@ -75,6 +75,30 @@
   },
   {
    "category": "Продаж",
+   "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/q-%D1%84%D1%80%D1%83%D0%BD%D0%B7%D0%B5%D0%BD%D1%81%D0%BA%D0%B8%D0%B9/?search%5Border%5D=created_at:desc&currency=USD&search%5Bfilter_enum_number_of_rooms_string%5D%5B0%5D=odnokomnatnye&search%5Bfilter_enum_number_of_rooms_string%5D%5B1%5D=dvuhkomnatnye",
+   "note": "Фрунзенський, 1-2 кімнати",
+   "pages": 2
+  },
+  {
+   "category": "Продаж",
+   "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/q-%D1%84%D1%80%D1%83%D0%BD%D0%B7%D0%B5%D0%BD%D1%81%D1%8C%D0%BA%D0%B8%D0%B9/?search%5Border%5D=created_at:desc&currency=USD&search%5Bfilter_enum_number_of_rooms_string%5D%5B0%5D=odnokomnatnye&search%5Bfilter_enum_number_of_rooms_string%5D%5B1%5D=dvuhkomnatnye",
+   "note": "Фрунзенський, 1-2 кімнати",
+   "pages": 2
+  },
+  {
+   "category": "Оренда",
+   "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/dolgosrochnaya-arenda-kvartir/dnepr/q-%D1%84%D1%80%D1%83%D0%BD%D0%B7%D0%B5%D0%BD%D1%81%D0%BA%D0%B8%D0%B9/?search%5Border%5D=created_at:desc&search%5Bfilter_enum_number_of_rooms_string%5D%5B0%5D=odnokomnatnye&search%5Bfilter_enum_number_of_rooms_string%5D%5B1%5D=dvuhkomnatnye",
+   "note": "Фрунзенський, 1-2 кімнати",
+   "pages": 2
+  },
+  {
+   "category": "Оренда",
+   "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/dolgosrochnaya-arenda-kvartir/dnepr/q-%D1%84%D1%80%D1%83%D0%BD%D0%B7%D0%B5%D0%BD%D1%81%D1%8C%D0%BA%D0%B8%D0%B9/?search%5Border%5D=created_at:desc&search%5Bfilter_enum_number_of_rooms_string%5D%5B0%5D=odnokomnatnye&search%5Bfilter_enum_number_of_rooms_string%5D%5B1%5D=dvuhkomnatnye",
+   "note": "Фрунзенський, 1-2 кімнати",
+   "pages": 2
+  },
+  {
+   "category": "Продаж",
    "telegram": false,
    "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/?search%5Border%5D=created_at:desc&currency=USD"
   },
