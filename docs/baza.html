@@ -224,6 +224,7 @@ return `<div class="item ${o.rm?'isrm':''} ${SEL.has(o.n)?'sel':''}"><div class=
 ${o.rm?'':`<label class="pick"><input type="checkbox" data-sel="${o.n}" ${SEL.has(o.n)?'checked':''}> В подборку</label>`}</div>
 <div class="ib"><div class="price">${o.p?fmt(o.p)+unit(o):'Цена ?'}</div>${pm?`<div class="note">${pm}</div>`:''}${o.eb===1?`<a class="ebb ok" href="${esc(o.ebu)}" target="_blank" rel="noopener">✅ Есть в EasyBase</a>`:o.eb===0?'<div class="ebb wait">⏳ Ещё нет в EasyBase</div>':''}
 <div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div>
+${o.dp?`<div class="note">🔁 Дубль #к${o.dp} — та же квартира, на сайте показана один раз</div>`:''}${o.al&&o.al.length?`<div class="note">🔁 Эта квартира ещё: ${o.al.map(a=>`<a href="${esc(a[2])}" target="_blank" rel="noopener">#к${a[0]} ${esc(a[1])}</a>${a[3]==='owner'?' (владелец)':a[3]==='agent'?' (риелтор)':''}`).join(', ')}</div>`:''}
 <div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div>
 <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${o.rm?`<span class="kd rm">❌ снято ${ago(o.rm)}</span>`:''}${hist(o)}${KD[o.k]||KD['']} ${o.w?`<span class="note">${esc(o.w)}</span>`:''}</div>
 <div class="when">${o.cr?`<span class="${fresh?'fresh':''}">${fresh?'🆕 ':''}Опубликовано ${ago(o.cr)}</span> · `:''}в базе ${ago(o.d)}</div>
