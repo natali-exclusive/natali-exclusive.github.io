@@ -361,9 +361,103 @@ def olx_state(page):
         return None
 
 
+# ------------------------------------------------------------ DOM.RIA
+# У DOM.RIA открытый JSON: поиск (/node/searchEngine/v2/) отдаёт номера объявлений,
+# а /realty/data/<id> — всё объявление. Страницы объявлений не разбираем.
+RIA_CUR = {"$": "USD", "€": "EUR", "грн": "UAH"}
+
+
+def ria_id(url):
+    m = re.search(r"-(\d{5,})\.html", url or "") or re.search(r"realty-(\d{5,})", url or "")
+    return m.group(1) if m else None
+
+
+def fetch_listing(src_code, url, tries=3):
+    """Текст объявления: для DOM.RIA — JSON с данными, для остальных — страница."""
+    if src_code == "domria" and ria_id(url):
+        page = fetch(f"https://dom.ria.com/realty/data/{ria_id(url)}?lang_id=4&key=", tries=tries)
+        r = ria_json(page)
+        if r and r.get("photos_count") and len(r.get("photos") or {}) < int(r["photos_count"]):
+            try:  # в JSON только 5 фото — полный список берём со страницы объявления
+                html_page = fetch(f"https://dom.ria.com/uk/realty-{ria_id(url)}.html", tries=1)
+                i = html_page.index("{", html_page.index("window.__INITIAL_STATE__"))
+                st, _ = json.JSONDecoder().raw_decode(html_page[i:])
+                ph = (((st.get("listing") or {}).get("data") or {}).get("realty") or {}).get("photos")
+                if isinstance(ph, list) and len(ph) > len(r.get("photos") or {}):
+                    r["photos"] = ph
+                    page = json.dumps(r, ensure_ascii=False)
+            except Exception:  # noqa — не вышло: останутся 5 фото
+                pass
+        return page
+    return fetch(url, tries=tries)
+
+
+def ria_json(page):
+    try:
+        d = json.loads(page)
+        return d if isinstance(d, dict) else None
+    except ValueError:
+        return None
+
+
+def parse_ria(page, d):
+    r = ria_json(page)
+    if not r:
+        return d
+    rid = r.get("realty_id")
+    photos = []
+    ph = r.get("photos") or {}
+    for x in sorted(ph.values() if isinstance(ph, dict) else ph, key=lambda x: (not x.get("is_main"), x.get("ordering") or 0)):
+        f = str(x.get("file") or "")
+        if f.endswith(".jpg"):
+            photos.append("https://cdn.riastatic.com/photos/" + f[:-4] + "xl.jpg")
+    rooms, street = r.get("rooms_count"), (r.get("street_name_uk") or r.get("street_name") or "").strip()
+    house = str(r.get("building_number_str") or "").strip()
+    micro = (r.get("district_name_uk") or r.get("district_name") or "").strip()
+    deal = "в оренду" if r.get("advert_type_id") == 3 else "на продаж"
+    title = f'{str(rooms) + "-кімнатна квартира" if rooms else "Квартира"} {deal}'
+    if street:
+        title += f", {street} {house}".rstrip()
+    if r.get("user_newbuild_name_uk"):
+        title += f", {r['user_newbuild_name_uk']}"
+    d["title"] = title
+    d["description"] = strip_tags(r.get("description_uk") or r.get("description") or "")
+    try:
+        d["price"] = float(r.get("price") or 0) or None
+    except (TypeError, ValueError):
+        d["price"] = None
+    d["currency"] = RIA_CUR.get(str(r.get("currency_type_uk") or r.get("currency_type") or "").strip(), "UAH")
+    d["photos"] = photos[:20]
+    if rooms:
+        d["params"]["Комнат"] = str(rooms)
+    if r.get("total_square_meters"):
+        d["params"]["Площадь"] = f'{r["total_square_meters"]:g} м²'
+    if r.get("floor"):
+        d["params"]["Этаж"] = f'{r["floor"]} из {r["floors_count"]}' if r.get("floors_count") else str(r["floor"])
+    if r.get("wall_type_uk"):
+        d["params"]["Стіни"] = r["wall_type_uk"]
+    if r.get("metro_station_name_uk"):
+        d["params"]["Метро"] = r["metro_station_name_uk"]
+    d["address"] = ", ".join(x for x in [(r.get("city_name_uk") or "").strip(), micro,
+                                          f"{street} {house}".strip()] if x)
+    pub = str(r.get("publishing_date") or r.get("created_at") or "")
+    d["created"] = (pub.replace(" ", "T") + "+02:00") if pub else ""  # время DOM.RIA — киевское
+    d["is_business"] = bool(r.get("agency_id"))
+    d["biz_src"] = "DOM.RIA"
+    d["ria_gone"] = bool(r.get("deleted_by") or r.get("delete_reason") or r.get("is_sold") or not r.get("price"))
+    d["ria_id"] = rid
+    if r.get("beautiful_url"):
+        d["page_url"] = "https://dom.ria.com/uk/" + str(r["beautiful_url"])
+    return d
+
+
 def parse_listing(src_code, url, page):
     d = {"district": "", "created": "", "title": "", "description": "", "price": None, "currency": "", "photos": [],
          "params": {}, "address": "", "seller_phone": None, "seller_name": ""}
+    if src_code == "domria" and ria_json(page):
+        d = parse_ria(page, d)
+        d["description"] = strip_signature(d["description"])
+        return d
 
     # 1) OLX — у него вся информация лежит в JSON внутри страницы
     if src_code == "olx":
@@ -511,6 +605,8 @@ def page_gone(src_code, url, page):
             return False
     if src_code == "m2b":
         return "/obj/" not in final
+    if src_code == "domria" and ria_json(page) is not None:
+        return parse_ria(page, {"params": {}}).get("ria_gone", False)
     # остальные сайты: только явная надпись в заголовке страницы
     t = re.search(r"<title>(.*?)</title>", page, re.S | re.I)
     return bool(t and GONE_RE.search(strip_tags(t.group(1))))
@@ -533,7 +629,7 @@ def card_label(chunk):
 def seller_kind(d, label):
     """agent / owner / None + откуда взято."""
     if d.get("is_business") is True:
-        return "agent", "OLX: бизнес-аккаунт"
+        return "agent", f'{d.get("biz_src", "OLX")}: {"агентство" if d.get("biz_src") else "бизнес-аккаунт"}'
     if label:
         return label, "метка на сайте"
     text = f'{d.get("title", "")}\n{d.get("description", "")}'
@@ -543,7 +639,7 @@ def seller_kind(d, label):
     if o:
         return "owner", f"в тексте: «{o.group(0)}»"
     if d.get("is_business") is False:
-        return "owner", "OLX: частное лицо"
+        return "owner", f'{d.get("biz_src", "OLX")}: частное лицо'
     return None, ""
 
 
@@ -1085,7 +1181,7 @@ def recheck(cfg, db):
     for o in todo:
         gone, d = False, None
         try:
-            page = fetch(o["url"], tries=2)
+            page = fetch_listing(o.get("source"), o["url"], tries=2)
             gone = page_gone(o.get("source"), o["url"], page)
             if not gone:
                 d = parse_listing(o.get("source"), o["url"], page)
@@ -2161,7 +2257,12 @@ def main():
             except Exception as ex:  # noqa
                 log(f"  ошибка: {ex}")
                 break
-            found = [u for u in find_links(page, pattern, base_url) if u not in links]
+            rj = ria_json(page) if code == "domria" else None
+            if rj is not None:
+                found = [f"https://dom.ria.com/uk/realty-{i}.html" for i in rj.get("items") or []]
+                found = [u for u in found if u not in links]
+            else:
+                found = [u for u in find_links(page, pattern, base_url) if u not in links]
             hrefs = [(m.start(), m.group(1)) for m in re.finditer(pattern, page)]
             for i, (pos, h) in enumerate(hrefs):
                 u = (h if h.startswith("http") else base_url + h).replace("://m.olx.ua", "://www.olx.ua")
@@ -2192,7 +2293,7 @@ def main():
             if key in db["objects"] or key in db.setdefault("skipped", []):
                 continue
             try:
-                page = fetch(link)
+                page = fetch_listing(code, link)
             except Exception as ex:  # noqa
                 log(f"  {link}: {ex}")
                 continue
@@ -2201,6 +2302,9 @@ def main():
             if not d["title"]:
                 log(f"  {link}: не удалось разобрать")
                 continue
+            if d.get("ria_gone"):
+                continue
+            link = d.get("page_url") or link
             if not floor_ok(cfg, d) and not cfg.get("site_all_floors"):
                 log(f"  пропуск (дом {building_floors(d)} эт.): {d['title'][:60]}")
                 db["skipped"].append(key)

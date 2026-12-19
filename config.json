@@ -75,6 +75,18 @@
   },
   {
    "category": "Продаж",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=15167&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Новокодацький",
+   "pages": 1
+  },
+  {
+   "category": "Оренда",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=3&state_id=11&city_id=11&district_id=15167&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Новокодацький",
+   "pages": 1
+  },
+  {
+   "category": "Продаж",
    "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/q-%D1%84%D1%80%D1%83%D0%BD%D0%B7%D0%B5%D0%BD%D1%81%D0%BA%D0%B8%D0%B9/?search%5Border%5D=created_at:desc&currency=USD&search%5Bfilter_enum_number_of_rooms_string%5D%5B0%5D=odnokomnatnye&search%5Bfilter_enum_number_of_rooms_string%5D%5B1%5D=dvuhkomnatnye",
    "note": "Фрунзенський, 1-2 кімнати",
    "pages": 2
@@ -94,6 +106,104 @@
    "category": "Оренда",
    "telegram": false,
    "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/dolgosrochnaya-arenda-kvartir/dnepr/?search%5Border%5D=created_at:desc"
+  },
+  {
+   "category": "Продаж",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=15171&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Соборний",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Продаж",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=15172&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Шевченківський",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Продаж",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=15169&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Центральний",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Продаж",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=17516&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Чечелівський",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Продаж",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=15170&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Індустріальний",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Продаж",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=15166&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Самарський",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Продаж",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=15173&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Амур-Нижньодніпровський",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Оренда",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=3&state_id=11&city_id=11&district_id=15171&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Соборний",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Оренда",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=3&state_id=11&city_id=11&district_id=15172&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Шевченківський",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Оренда",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=3&state_id=11&city_id=11&district_id=15169&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Центральний",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Оренда",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=3&state_id=11&city_id=11&district_id=17516&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Чечелівський",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Оренда",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=3&state_id=11&city_id=11&district_id=15170&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Індустріальний",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Оренда",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=3&state_id=11&city_id=11&district_id=15166&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Самарський",
+   "pages": 1,
+   "telegram": false
+  },
+  {
+   "category": "Оренда",
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=3&state_id=11&city_id=11&district_id=15173&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0",
+   "district": "Амур-Нижньодніпровський",
+   "pages": 1,
+   "telegram": false
   }
  ],
  "site_all_floors": true,
