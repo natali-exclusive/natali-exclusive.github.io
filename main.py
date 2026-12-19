@@ -1352,7 +1352,17 @@ def db_cands(db, t, rent):
 
 
 FIND_GENERIC = {"велика", "мала", "нова", "стара", "кварти", "кимнат", "продаж", "продам", "оренда", "днипро", "днепр",
-                "центр", "ремонт", "будино", "поверх", "кухня", "комнат", "житлов", "масив", "мкр", "микрор"}
+                "центр", "ремонт", "будино", "поверх", "кухня", "комнат", "житлов", "масив", "мкр", "микрор",
+                "сдам", "здам", "здаєть", "здаетс", "аренда", "продаю", "реальн", "власни", "хозяи", "собств",
+                "новобу", "новост", "евроре", "сучасн", "кварта", "затишн", "уютна", "простор", "светла", "свитла",
+                "терміно", "термин", "срочно", "метро", "парк", "берег", "правий", "правый", "ливий", "левый",
+                "просп", "пров", "вул", "бульв", "наб", "оренду", "оренди", "аренду", "аренды", "квартир", "кімнат",
+                "кимнатн", "комнатн", "продаю", "продається", "продаєт", "здаєт", "сдаетс", "сдаю", "здаю",
+                "кондиц", "тепло", "тепла", "перша", "первая", "здача", "смарт", "мебли", "меблям", "мебель", "технік",
+                "техник", "газ", "автоно", "генера", "балкон", "лоджия", "укритт", "стани", "станом", "охайна", "чиста",
+                "дизайн", "студия", "двир", "двор", "тихий", "тиха", "видова", "видовая", "панора", "господа", "хозяйк",
+                "без", "комиси", "комісі", "посере", "посред", "тварин", "живот", "диты", "дети", "семья", "симя",
+                "свою", "свою", "нова", "новая", "новий", "новый", "біля", "возле", "поряд", "рядом", "житло", "жильё"}
 
 
 def find_street(s):
@@ -2204,7 +2214,7 @@ def build_site(cfg, db):
         import shutil
         shutil.copyfile(ROOT / av, DOCS / pathlib.Path(av).name)
     shown = [o for o in db["objects"].values() if cfg.get("site_all_floors") or floor_ok(cfg, o)]
-    active = [o for o in shown if not o.get("removed") and not o.get("hidden")]
+    active = [o for o in shown if not o.get("removed") and not o.get("hidden") and not o.get("dup_of")]
     keep = {f'{o["num"]}.html' for o in shown}
     for f in (DOCS / "o").glob("*.html"):  # убираем страницы отфильтрованных объявлений
         if f.name not in keep:
@@ -2214,7 +2224,8 @@ def build_site(cfg, db):
     (DOCS / "index.html").write_text(build_index(cfg, active), "utf-8")
     (DOCS / "podborka.html").write_text(build_podborka(cfg, active), "utf-8")
     write_hidden(db)
-    log(f"Сайт: {len(active)} активных, {len(shown) - len(active)} снятых")
+    nd = sum(1 for o in shown if o.get("dup_of") and not o.get("removed"))
+    log(f"Сайт: {len(active)} активных, {nd} дублей скрыто, {len(shown) - len(active) - nd} снятых/убранных")
 
 
 def site_url(cfg):
@@ -2335,6 +2346,10 @@ def build_admin(cfg, db, base):
                 f.unlink()
         return
     items = []
+    alts = {}
+    for o in db["objects"].values():
+        if o.get("dup_of") and not o.get("removed"):
+            alts.setdefault(o["dup_of"], []).append([o["num"], o.get("source_name", ""), o.get("url", ""), o.get("seller_kind") or ""])
     for o in db["objects"].values():
         if not cfg.get("site_all_floors") and not floor_ok(cfg, o):
             continue
@@ -2350,6 +2365,7 @@ def build_admin(cfg, db, base):
             "rm": o.get("removed") or "", "hs": o.get("price_history") or [], "ds": district_of(o),
             "cl": f'{base}/o/{o["num"]}.html', "hd": 1 if o.get("hidden") else 0,
             "eb": eb_state(o), "ebu": eb_url(cfg, o["eb"]) if o.get("eb") else "",
+            "dp": o.get("dup_of") or 0, "al": alts.get(o["num"], []),
         })
     items.sort(key=lambda x: -x["n"])
     write_encrypted(data_file, items, pw)
@@ -2495,6 +2511,7 @@ return `<div class="item ${o.rm?'isrm':''} ${SEL.has(o.n)?'sel':''}"><div class=
 ${o.rm?'':`<label class="pick"><input type="checkbox" data-sel="${o.n}" ${SEL.has(o.n)?'checked':''}> В подборку</label>`}</div>
 <div class="ib"><div class="price">${o.p?fmt(o.p)+unit(o):'Цена ?'}</div>${pm?`<div class="note">${pm}</div>`:''}${o.eb===1?`<a class="ebb ok" href="${esc(o.ebu)}" target="_blank" rel="noopener">✅ Есть в EasyBase</a>`:o.eb===0?'<div class="ebb wait">⏳ Ещё нет в EasyBase</div>':''}
 <div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div>
+${o.dp?`<div class="note">🔁 Дубль #к${o.dp} — та же квартира, на сайте показана один раз</div>`:''}${o.al&&o.al.length?`<div class="note">🔁 Эта квартира ещё: ${o.al.map(a=>`<a href="${esc(a[2])}" target="_blank" rel="noopener">#к${a[0]} ${esc(a[1])}</a>${a[3]==='owner'?' (владелец)':a[3]==='agent'?' (риелтор)':''}`).join(', ')}</div>`:''}
 <div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div>
 <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${o.rm?`<span class="kd rm">❌ снято ${ago(o.rm)}</span>`:''}${hist(o)}${KD[o.k]||KD['']} ${o.w?`<span class="note">${esc(o.w)}</span>`:''}</div>
 <div class="when">${o.cr?`<span class="${fresh?'fresh':''}">${fresh?'🆕 ':''}Опубликовано ${ago(o.cr)}</span> · `:''}в базе ${ago(o.d)}</div>
@@ -2555,6 +2572,88 @@ const saved=st.get('kvpw');if(saved)open(saved);
 
 # ---------------------------------------------------------------- главное
 
+# ---- Склейка дублей: одна квартира с разных сайтов (OLX, DOM.RIA, M2bomber) или от разных риелторов
+DUP_DISTRICTS = {"соборн", "шевчен", "центра", "чечели", "новоко", "индуст", "самарс", "амур", "нижньо", "фрунзе",
+                 "киривс", "ленинс", "жовтне", "бабушк", "красно", "правоб", "лівобе", "левобе", "ливобе"}
+
+
+_DW = {}
+
+
+def dup_street(o):
+    """Слова улицы/ЖК из заголовка (у DOM.RIA там улица и ЖК; адрес не берём — в нём район/микрорайон)."""
+    k = ("s", o.get("num"), o.get("title"))
+    if k not in _DW:
+        _DW[k] = {w for w in find_street(o.get("title", "")) if w not in DUP_DISTRICTS}
+    return _DW[k]
+
+
+def dup_words(o):
+    k = ("w", o.get("num"), o.get("title"))
+    if k not in _DW:
+        _DW[k] = eb_words(f'{o.get("title", "")} {o.get("description", "")}')  # без адреса: там район/микрорайон
+    return _DW[k]
+
+
+def same_flat(a, b):
+    """Та же квартира: сделка, комнаты, этаж, этажность, площадь (±1 м²), цена (±3%) совпадают,
+    и вдобавок совпадает улица/ЖК или телефон."""
+    if is_rent(a) != is_rent(b) or str(rooms_of(a) or "") != str(rooms_of(b) or ""):
+        return False
+    fa, fb, ta, tb = floor_of(a), floor_of(b), building_floors(a), building_floors(b)
+    if not (fa and fb) or fa != fb or (ta and tb and ta != tb):
+        return False
+    sa, sb = area_of(a), area_of(b)
+    pa, ua = price_view(a)
+    pb, ub = price_view(b)
+    if not (sa and sb and pa and pb) or ua != ub or abs(sa - sb) > 1.0 or abs(pa - pb) / max(pa, pb) > 0.03:
+        return False
+    ph_a, ph_b = norm_ph(a.get("seller_phone")), norm_ph(b.get("seller_phone"))
+    if ph_a and ph_b:
+        return ph_a == ph_b
+    wa, wb = dup_words(a), dup_words(b)
+    return bool((dup_street(a) & wb) or (dup_street(b) & wa))
+
+
+DUPB = {}
+
+
+def dup_bucket(o):
+    return ("r" if is_rent(o) else "s", str(rooms_of(o) or ""), floor_of(o))
+
+
+def find_dup(db, o):
+    """Номер более раннего активного объявления этой же квартиры или None."""
+    for x in DUPB.get(dup_bucket(o), []):
+        if x is not o and not x.get("removed") and not x.get("dup_of") and same_flat(o, x):
+            return x["num"]
+    return None
+
+
+def mark_dups(db):
+    """Пересчитывает дубли по всей базе: из одинаковых квартир главная — самая ранняя активная,
+    остальные получают dup_of (на сайте не показываются, в канал не идут)."""
+    buckets, n = {}, 0
+    for o in sorted(db["objects"].values(), key=lambda x: x["num"]):
+        if o.get("removed"):
+            o.pop("dup_of", None)
+            continue
+        b = buckets.setdefault(dup_bucket(o), [])
+        main_o = next((x for x in b if same_flat(o, x)), None)
+        if main_o:
+            if o.get("dup_of") != main_o["num"]:
+                n += 1
+            o["dup_of"] = main_o["num"]
+        else:
+            if o.get("dup_of"):
+                n += 1
+            o.pop("dup_of", None)
+            b.append(o)
+    DUPB.clear()
+    DUPB.update(buckets)
+    return n
+
+
 def signature(o):
     p = o.get("params") or {}
     area = next((v for k, v in p.items() if "площ" in k.lower()), "")
@@ -2603,6 +2702,12 @@ def main():
 
     sigs = {signature(o): o["num"] for o in db["objects"].values() if signature(o) and not o.get("removed")}
     new_total, limit, problems = 0, int(cfg.get("max_new_per_run", 25)), []
+    try:
+        n = mark_dups(db)
+        if n:
+            log(f"Дубли: пересчитано {n}")
+    except Exception as ex:  # noqa — склейка не должна ломать сбор
+        log(f"дубли: ошибка {ex}")
 
     for s in cfg.get("searches", []):
         url = (s.get("url") or "").strip()
@@ -2695,7 +2800,17 @@ def main():
                 sigs[sig] = num
             card = f"{base}/o/{num}.html"
             log(f"  + #к{num} {d['title'][:70]} | {d['price']} {d['currency']} | тел: {d['seller_phone'] or '—'}")
-            if telegram_on and tg_allowed(cfg, o) and not floor_ok(cfg, o):
+            try:
+                same = find_dup(db, o)
+            except Exception:  # noqa
+                same = None
+            if same:
+                o["dup_of"] = same
+            else:
+                DUPB.setdefault(dup_bucket(o), []).append(o)
+            if same:
+                log(f"    дубль #к{same} (та же квартира) — на сайте один раз, в канал не шлю")
+            elif telegram_on and tg_allowed(cfg, o) and not floor_ok(cfg, o):
                 log(f"    в канал не шлю: дом {building_floors(o)} эт. (только на сайт)")
             elif telegram_on and tg_allowed(cfg, o) and too_old_for_tg(cfg, o):
                 age = age_minutes(o.get("created")) or 0
@@ -2719,6 +2834,10 @@ def main():
         eb_check(cfg, db)
     except Exception as ex:  # noqa — EasyBase не должна ломать основной сбор
         log(f"EasyBase: ошибка {ex}")
+    try:
+        mark_dups(db)
+    except Exception as ex:  # noqa
+        log(f"дубли: ошибка {ex}")
     today = datetime.date.today().isoformat()
     if problems and db.get("warned") != today:
         tg("sendMessage", chat_id=os.environ.get("TG_CHAT_ID"),
