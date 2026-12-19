@@ -414,7 +414,7 @@ def parse_ria(page, d):
     rooms, street = r.get("rooms_count"), (r.get("street_name_uk") or r.get("street_name") or "").strip()
     house = str(r.get("building_number_str") or "").strip()
     micro = (r.get("district_name_uk") or r.get("district_name") or "").strip()
-    deal = "в оренду" if r.get("advert_type_id") == 3 else "на продаж"
+    deal = "в оренду" if str(r.get("advert_type_id")) == "3" else "на продаж"
     title = f'{str(rooms) + "-кімнатна квартира" if rooms else "Квартира"} {deal}'
     if street:
         title += f", {street} {house}".rstrip()
@@ -1113,6 +1113,368 @@ def site_requests(db):
     db["hreq_done"] = done
 
 
+# ------------------------------------------------------------ Поиск квартиры по ссылке (для мамы)
+# Мама присылает боту в личку ссылку на объявление (или номер #к123 / ссылку на объект с сайта).
+# Бот ищет эту же квартиру на OLX, DOM.RIA, LUN (там же rieltor.ua), в EasyBase и в нашей базе
+# и отвечает, где объявление от хозяина, а где от риелторов.
+
+FIND_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+FIND_NUM_RE = re.compile(r"(?:#\s*[кk]\s*|/o/)(\d{1,6})")
+FIND_MAX_PER_RUN = 3
+
+
+def find_sender_ok(cfg, user_id):
+    """Искать можно только админам канала мамы (сама мама и те, кому она дала права)."""
+    chats = [str(os.environ.get("TG_CHAT_ID") or ""), rent_chat(cfg)]
+    for chat in [c for c in chats if c]:
+        try:
+            st = ((tg("getChatMember", chat_id=chat, user_id=user_id) or {}).get("result") or {}).get("status")
+        except Exception:  # noqa
+            st = None
+        if st in ("creator", "administrator"):
+            return True
+    return False
+
+
+def find_target(db, text):
+    """Объект, который ищем: из нашей базы (номер / ссылка на сайт) или разобранный по ссылке."""
+    m = FIND_NUM_RE.search(text or "")
+    urls = FIND_URL_RE.findall(text or "")
+    if m and (not urls or "/o/" in urls[0] or not source_of(urls[0])):
+        num = int(m.group(1))
+        o = next((x for x in db["objects"].values() if x["num"] == num), None)
+        if o:
+            return dict(o), None
+        return None, f"❓ #к{num} нет в базе"
+    if not urls:
+        return None, None
+    url = urls[0].rstrip(").,;")
+    if "lun.ua/" in url:
+        return lun_target(url)
+    src = source_of(url)
+    code = src[0] if src else "other"
+    try:
+        page = fetch_listing(code, url, tries=2)
+    except Gone:
+        return None, "❌ Объявление по ссылке уже снято"
+    except Exception as ex:  # noqa
+        return None, f"⚠️ Не открылась ссылка ({str(ex)[:80]})"
+    d = parse_listing(code, url, page)
+    if not d.get("title"):
+        return None, "⚠️ Не смог разобрать объявление по ссылке"
+    rent = bool(re.search(r"arenda|оренд|аренд|/rent|operation=3", url + " " + d.get("title", ""), re.I))
+    if code == "domria" and ria_json(page):
+        rent = str(ria_json(page).get("advert_type_id")) == "3"
+    d.update(url=d.get("page_url") or url, source=code, category="Оренда" if rent else "Продаж")
+    d["seller_kind"], d["seller_why"] = seller_kind(d, None)
+    return d, None
+
+
+def lun_items(page):
+    chunks = re.findall(r'self\.__next_f\.push\(\[1,"(.*?)"\]\)</script>', page, re.S)
+    s = "".join(json.loads('"' + c + '"') for c in chunks)
+    out, seen = [], set()
+    for mm in re.finditer(r'\{"id":\d+,"urlRaw"', s):
+        try:
+            x = json.JSONDecoder().raw_decode(s[mm.start():])[0]
+        except ValueError:
+            continue
+        if x.get("id") not in seen and x.get("roomCount") is not None:
+            seen.add(x.get("id"))
+            out.append(x)
+    return out
+
+
+def lun_target(url):
+    try:
+        items = lun_items(fetch(url, tries=2))
+    except Exception as ex:  # noqa
+        return None, f"⚠️ Не открылась ссылка ({str(ex)[:80]})"
+    m = re.search(r"realty/(\d+)", url)
+    x = next((i for i in items if m and str(i.get("id")) == m.group(1)), items[0] if items else None)
+    if not x:
+        return None, "⚠️ Не смог разобрать объявление LUN"
+    c = lun_cand(x)
+    d = {"title": f'{c["rooms"]}-комн. квартира', "description": x.get("text") or "", "price": c["price"],
+         "currency": "USD" if c["unit"] == "$" else "UAH", "url": url, "source": "lun",
+         "params": {"Комнат": c["rooms"], "Площадь": f'{c["area"]} м²', "Этаж": f'{c["floor"]} из {c["floors"]}'},
+         "category": "Оренда" if "/rent/" in url or c["unit"] == "грн" and (c["price"] or 0) < 200000 else "Продаж",
+         "seller_kind": c["kind"], "seller_phone": c["phone"], "seller_name": c["who"]}
+    return d, None
+
+
+def f_num(x):
+    try:
+        return float(x) if x not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def norm_ph(p):
+    p = re.sub(r"\D", "", str(p or ""))
+    return ("0" + p[-9:]) if len(p) >= 9 else ""
+
+
+def olx_cands(t, rent):
+    base = ("https://www.olx.ua/uk/nedvizhimost/kvartiry/dolgosrochnaya-arenda-kvartir/dnepr/?" if rent
+            else "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/?currency=USD&")
+    q = {"search[order]": "created_at:desc"}
+    if t["area"]:
+        q.update({"search[filter_float_total_area:from]": int(t["area"] - 1.5),
+                  "search[filter_float_total_area:to]": int(t["area"] + 2)})
+    if t["floor"]:
+        q.update({"search[filter_float_floor:from]": t["floor"], "search[filter_float_floor:to]": t["floor"]})
+    out = []
+    for pg in (1, 2):
+        url = base + urllib.parse.urlencode(dict(q, **({"page": pg} if pg > 1 else {})))
+        st = olx_state(fetch(url, tries=2)) or {}
+        L = (st.get("listing") or {}).get("listing") or {}
+        for a in L.get("ads") or []:
+            pr = {p.get("key"): p.get("normalizedValue") or p.get("value") for p in a.get("params") or []}
+            price = (a.get("price") or {}).get("regularPrice") or {}
+            rooms = re.search(r"\d", str(pr.get("number_of_rooms_string") or ""))
+            words = {"odnokomnatnye": "1", "dvuhkomnatnye": "2", "trehkomnatnye": "3", "chetyrehkomnatnye": "4"}
+            out.append({"site": "OLX", "url": a.get("url"), "price": f_num(price.get("value")),
+                        "unit": "$" if str(price.get("currencyCode") or "").upper() == "USD" else "грн",
+                        "rooms": rooms.group(0) if rooms else words.get(str(pr.get("number_of_rooms_string"))),
+                        "area": f_num(pr.get("total_area")), "floor": f_num(pr.get("floor")),
+                        "floors": f_num(pr.get("total_floors")), "title": a.get("title") or "",
+                        "text": strip_tags(a.get("description") or ""),
+                        "kind": "agent" if a.get("isBusiness") else None,
+                        "who": ((a.get("user") or {}).get("name") or "").strip(), "phone": ""})
+            c = out[-1]
+            if not c["kind"]:
+                c["kind"] = seller_kind({"title": c["title"], "description": c["text"], "is_business": False}, None)[0]
+        if pg >= int(L.get("totalPages") or 1):
+            break
+        time.sleep(1)
+    return out
+
+
+def ria_cands(t, rent):
+    q = (f"category=1&realty_type=2&operation={3 if rent else 1}&state_id=11&city_id=11&excludeSold=1&limit=30&page=0")
+    ch = []
+    if t["rooms"]:
+        ch += [("209", "from", t["rooms"]), ("209", "to", t["rooms"])]
+    if t["area"]:
+        ch += [("214", "from", round(t["area"] - 1.5, 1)), ("214", "to", round(t["area"] + 1.5, 1))]
+    if t["floor"]:
+        ch += [("227", "from", t["floor"]), ("227", "to", t["floor"])]
+    if t["floors"]:
+        ch += [("228", "from", t["floors"]), ("228", "to", t["floors"])]
+    q += "".join(f"&characteristic%5B{a}%5D%5B{b}%5D={v:g}" if isinstance(v, float) else f"&characteristic%5B{a}%5D%5B{b}%5D={v}"
+                 for a, b, v in ch)
+    ids = json.loads(fetch("https://dom.ria.com/node/searchEngine/v2/?" + q, tries=2)).get("items") or []
+    out = []
+    for rid in ids[:15]:
+        try:
+            r = json.loads(fetch(f"https://dom.ria.com/realty/data/{rid}?lang_id=4&key=", tries=2))
+        except Exception:  # noqa
+            continue
+        text = strip_tags(r.get("description_uk") or r.get("description") or "")
+        kind = "agent" if r.get("agency_id") else seller_kind({"title": "", "description": text, "is_business": False}, None)[0]
+        out.append({"site": "DOM.RIA", "url": "https://dom.ria.com/uk/" + str(r.get("beautiful_url") or f"realty-{rid}.html"),
+                    "price": f_num(r.get("price")), "unit": "$" if str(r.get("currency_type") or "").strip() == "$" else "грн",
+                    "rooms": str(r.get("rooms_count") or "") or None, "area": f_num(r.get("total_square_meters")),
+                    "floor": f_num(r.get("floor")), "floors": f_num(r.get("floors_count")),
+                    "title": f'{r.get("street_name_uk") or ""} {r.get("building_number_str") or ""}'.strip(),
+                    "text": text, "kind": kind, "who": "агентство" if r.get("agency_id") else "", "phone": ""})
+        time.sleep(0.5)
+    return out
+
+
+def lun_cand(x):
+    rc = x.get("rieltorContact") or {}
+    site = (x.get("site") or {}).get("displayName") or "lun.ua"
+    ct = str(rc.get("contactType") or "").lower()
+    kind = "owner" if x.get("isOwner") or ct == "owner" else ("agent" if ct or x.get("agency") else None)
+    phones = rc.get("phones") or x.get("phones") or []
+    ag = x.get("agency") or rc.get("agency") or {}
+    who = (rc.get("name") or "").strip()
+    if isinstance(ag, dict) and ag.get("name"):
+        who = f'{who} ({ag["name"]})' if who else ag["name"]
+    url = x.get("urlRaw") or f'https://lun.ua/uk/realty/{x.get("id")}'
+    return {"site": "rieltor.ua" if "rieltor" in site else ("OLX" if "olx" in site else "LUN"),
+            "url": url, "lun": f'https://lun.ua/uk/realty/{x.get("id")}',
+            "price": f_num(x.get("price")), "unit": "$" if str(x.get("currency") or "").lower() == "usd" else "грн",
+            "rooms": str(x.get("roomCount") or "") or None, "area": f_num(x.get("areaTotal")),
+            "floor": f_num(x.get("floor")), "floors": f_num(x.get("floorCount")), "title": "",
+            "text": x.get("text") or "", "kind": kind, "who": who,
+            "phone": norm_ph(phones[0]) if phones else ""}
+
+
+def lun_cands(t, rent):
+    q = {}
+    if t["rooms"]:
+        q["roomCount"] = t["rooms"]
+    if t["area"]:
+        q.update(areaMin=round(t["area"] - 1.5, 1), areaMax=round(t["area"] + 1.5, 1))
+    if t["floor"]:
+        q.update(floorMin=t["floor"], floorMax=t["floor"])
+    if t["floors"]:
+        q.update(floorCountMin=t["floors"], floorCountMax=t["floors"])
+    url = f'https://lun.ua/uk/{"rent" if rent else "sale"}/dnipro/flats?' + urllib.parse.urlencode(q)
+    return [lun_cand(x) for x in lun_items(fetch(url, tries=2))]
+
+
+def eb_cands(cfg, t, rent):
+    if not eb_slug(cfg) or not (t["rooms"] and t["area"]):
+        return []
+    q = {"slug": eb_slug(cfg), "limit": 50, "business_type": "rent" if rent else "sell", "rooms": t["rooms"],
+         "square_common_from": round(t["area"] - 1.5, 1), "square_common_to": round(t["area"] + 1.5, 1)}
+    if t["floor"]:
+        q.update(floor_from=t["floor"], floor_to=t["floor"])
+    if t["floors"]:
+        q.update(floors_from=t["floors"], floors_to=t["floors"])
+    res = json.loads(fetch(EB_API + "?" + urllib.parse.urlencode(q), tries=2)).get("results") or []
+    return [{"site": "EasyBase", "url": eb_url(cfg, c.get("public_id")), "price": f_num(c.get("price")),
+             "unit": "$" if str(c.get("currency") or "").upper() == "USD" else "грн", "rooms": t["rooms"],
+             "area": f_num(c.get("square_common")), "floor": f_num(c.get("floor")) or t["floor"],
+             "floors": f_num(c.get("floors")) or t["floors"], "title": str(c.get("street") or ""),
+             "text": str(c.get("text") or ""), "kind": None, "who": "", "phone": ""} for c in res]
+
+
+def db_cands(db, t, rent):
+    out = []
+    for o in db["objects"].values():
+        if is_rent(o) != rent or str(rooms_of(o) or "") != str(t["rooms"] or ""):
+            continue
+        a, fl = area_of(o), floor_of(o)
+        if not (a and t["area"] and abs(a - t["area"]) <= 1.5) or (t["floor"] and fl and fl != t["floor"]):
+            continue
+        p, unit = price_view(o)
+        out.append({"site": f'база #к{o["num"]}' + (" (снято)" if o.get("removed") else ""), "url": o.get("url"),
+                    "price": p, "unit": unit, "rooms": rooms_of(o), "area": a, "floor": fl,
+                    "floors": building_floors(o), "title": o.get("title") or "", "text": o.get("description") or "",
+                    "kind": o.get("seller_kind"), "who": o.get("seller_name") or "",
+                    "phone": norm_ph(o.get("seller_phone"))})
+    return out
+
+
+FIND_GENERIC = {"велика", "мала", "нова", "стара", "кварти", "кимнат", "продаж", "продам", "оренда", "днипро", "днепр",
+                "центр", "ремонт", "будино", "поверх", "кухня", "комнат", "житлов", "масив", "мкр", "микрор"}
+
+
+def find_street(s):
+    """Слова названия улицы/ЖК (без «вул.», цифр и общих слов) — 6-буквенные основы, как в eb_words."""
+    return {w for w in eb_words(s) if len(w) >= 4 and w not in EB_SKIP and w not in FIND_GENERIC and not w.isdigit()}
+
+
+def find_same(cfg, db, t):
+    """Все объявления той же квартиры. Возвращает (точные, похожие, ошибки)."""
+    rent = is_rent(t)
+    price, unit = price_view(t)
+    tt = {"rooms": rooms_of(t), "area": area_of(t), "floor": floor_of(t), "floors": building_floors(t)}
+    if not (tt["rooms"] or tt["area"]):
+        return [], [], ["в объявлении нет комнат и площади — искать не по чему"]
+    cands, errs = [], []
+    for name, fn in [("OLX", lambda: olx_cands(tt, rent)), ("DOM.RIA", lambda: ria_cands(tt, rent)),
+                     ("LUN", lambda: lun_cands(tt, rent)), ("EasyBase", lambda: eb_cands(cfg, tt, rent)),
+                     ("база", lambda: db_cands(db, tt, rent))]:
+        try:
+            cands += fn()
+        except Exception as ex:  # noqa
+            errs.append(f"{name}: {str(ex)[:60]}")
+    ours = eb_words(f'{t.get("title", "")} {t.get("description", "")} {t.get("address", "")}')
+    tstreet = find_street(f'{t.get("address", "")} {t.get("title", "")}' if t.get("source") in ("domria", "lun") else t.get("address", ""))
+    tphone = norm_ph(t.get("seller_phone"))
+    me = re.sub(r"[?#].*$", "", str(t.get("url") or ""))
+    exact, maybe, seen = [], [], set()
+    for c in cands:
+        u = re.sub(r"[?#].*$", "", str(c.get("url") or ""))
+        if u and (u == me or u in seen):
+            continue
+        seen.add(u)
+        if tt["rooms"] and c["rooms"] and str(c["rooms"]) != str(tt["rooms"]):
+            continue
+        if tt["floor"] and c["floor"] and int(c["floor"]) != int(tt["floor"]):
+            continue
+        if tt["floors"] and c["floors"] and int(c["floors"]) != int(tt["floors"]):
+            continue
+        if tt["area"] and c["area"] and abs(c["area"] - tt["area"]) > 1.5:
+            continue
+        cw = eb_words(f'{c["title"]} {c["text"]}')
+        street = bool((find_street(c["title"]) & ours) or (tstreet & cw))
+        sim = len(ours & cw) / max(1, min(len(ours), len(cw))) if cw else 0
+        pd = abs(c["price"] - price) / price if (price and c["price"] and c["unit"] == unit) else None
+        same_phone = bool(tphone and c["phone"] and tphone == c["phone"])
+        close = (pd is not None and pd <= 0.02 and tt["area"] and c["area"] and abs(c["area"] - tt["area"]) <= 0.3
+                 and tt["floors"] and c["floors"])
+        if pd is not None and pd > 0.12 and not (street or same_phone):
+            continue
+        c["score"] = (3 if same_phone else 0) + (2 if street else 0) + (1.5 if close else 0) + sim + (1 - (pd or 0) * 5 if pd is not None else 0)
+        (exact if same_phone or street or close else maybe).append(c)
+    exact.sort(key=lambda c: -c["score"])
+    maybe.sort(key=lambda c: -c["score"])
+    return exact, maybe, errs
+
+
+def find_line(c):
+    p = f'{int(c["price"]):,}'.replace(",", " ") + (" $" if c["unit"] == "$" else " грн") if c["price"] else "цена ?"
+    who = f' · {e(c["who"])}' if c["who"] else ""
+    ph = f' · ☎️ <code>{c["phone"]}</code>' if c["phone"] else ""
+    extra = f' (<a href="{html.escape(c["lun"])}">LUN</a>)' if c.get("lun") and c.get("lun") != c["url"] else ""
+    return f'• <a href="{html.escape(str(c["url"] or ""))}">{e(c["site"])}</a>{extra} · {p}{who}{ph}'
+
+
+def find_reply(cfg, db, text):
+    t, err = find_target(db, text)
+    if not t:
+        return err or ("Пришлите ссылку на объявление (OLX, DOM.RIA, LUN…) или номер объекта, например #к123 — "
+                       "найду эту квартиру на других сайтах и покажу, где хозяин, а где риелторы.")
+    exact, maybe, errs = find_same(cfg, db, t)
+    tp, tu = price_view(t)
+    head = [f'🔎 <b>{e(t.get("title", "")[:90])}</b>',
+            " · ".join(x for x in [f'{rooms_of(t)}-комн' if rooms_of(t) else "", f'{area_of(t):g} м²' if area_of(t) else "",
+                                   f'{floor_of(t)}/{building_floors(t) or "?"} эт.' if floor_of(t) else "",
+                                   (f'{int(tp):,}'.replace(",", " ") + f" {tu}") if tp else ""] if x)]
+    sk = t.get("seller_kind")
+    head.append("Сама ссылка: " + ("🟢 хозяин" if sk == "owner" else "🔴 риелтор" if sk == "agent" else "❔ непонятно кто")
+                + (f' · ☎️ <code>{e(t["seller_phone"])}</code>' if t.get("seller_phone") else ""))
+    lines = head + [""]
+    groups = [("🟢 <b>Хозяин</b>", [c for c in exact if c["kind"] == "owner"]),
+              ("🔴 <b>Риелторы</b>", [c for c in exact if c["kind"] == "agent"]),
+              ("❔ <b>Непонятно кто</b>", [c for c in exact if c["kind"] not in ("owner", "agent") and c["site"] != "EasyBase"]),
+              ("📘 <b>В вашей EasyBase</b>", [c for c in exact if c["site"] == "EasyBase"])]
+    if exact:
+        lines.append(f"Нашёл эту квартиру ещё в {len(exact)} объявл.:")
+        for title, items in groups:
+            if items:
+                lines += [title] + [find_line(c) for c in items[:10]]
+    else:
+        lines.append("Точных совпадений на других сайтах не нашёл.")
+    if maybe:
+        lines += ["", "🤔 <b>Похожие</b> (те же комнаты/площадь/этаж, но может быть другая квартира):"]
+        lines += [find_line(c) + (" · хозяин" if c["kind"] == "owner" else " · риелтор" if c["kind"] == "agent" else "")
+                  for c in maybe[:8]]
+    if errs:
+        lines += ["", "⚠️ Не проверил: " + "; ".join(errs)]
+    out = "\n".join(lines)
+    while len(out) > 4000:
+        lines = lines[:-2] + ["…"]
+        out = "\n".join(lines)
+    return out
+
+
+def find_requests(cfg, db, msgs):
+    """Личные сообщения боту со ссылками → поиск квартиры по всем сайтам (не больше FIND_MAX_PER_RUN за запуск)."""
+    for pm in msgs[:FIND_MAX_PER_RUN]:
+        chat, uid = pm["chat"]["id"], (pm.get("from") or {}).get("id")
+        if not find_sender_ok(cfg, uid):
+            log(f"  поиск по ссылке: {uid} не админ канала — пропуск")
+            continue
+        try:
+            msg = find_reply(cfg, db, pm.get("text") or pm.get("caption") or "")
+        except Exception as ex:  # noqa
+            msg = f"⚠️ Поиск сломался: {str(ex)[:100]}"
+        log(f"  поиск по ссылке: {(pm.get('text') or '')[:80]!r} → {len(msg)} символов")
+        tg("sendMessage", chat_id=chat, text=msg, parse_mode="HTML", disable_web_page_preview=True,
+           reply_parameters={"message_id": pm.get("message_id"), "allow_sending_without_reply": True})
+    for pm in msgs[FIND_MAX_PER_RUN:]:
+        tg("sendMessage", chat_id=pm["chat"]["id"], text="⏳ Слишком много ссылок сразу — пришлите эту ещё раз через 10 минут.",
+           reply_parameters={"message_id": pm.get("message_id"), "allow_sending_without_reply": True})
+
+
 def channel_commands(cfg, db):
     """Команды прямо в канале: «прибрати 128» — убрать #к128 с сайта, «повернути 128» — вернуть.
     Писать в канал могут только его админы, поэтому чужие команды не пройдут."""
@@ -1120,10 +1482,14 @@ def channel_commands(cfg, db):
         return
     chats = {str(os.environ.get("TG_CHAT_ID") or ""), rent_chat(cfg)} - {""}
     r = tg("getUpdates", offset=int(db.get("upd_offset", 0)), timeout=0, allowed_updates=["channel_post", "message"])
+    finds = []
     for u in (r or {}).get("result", []):
         db["upd_offset"] = u["update_id"] + 1
         pm = u.get("message") or {}
         sm = START_RE.match(pm.get("text") or "")
+        if pm and not sm and (pm.get("chat") or {}).get("type") == "private" and (pm.get("text") or pm.get("caption")):
+            finds.append(pm)  # ссылка на объявление → поиск этой квартиры по всем сайтам
+            continue
         if sm:  # кнопка «Убрать с сайта» в Базе → ссылка на бота с подписью паролем Базы
             act, num = sm.group(1), int(sm.group(2))
             o = next((x for x in db["objects"].values() if x["num"] == num), None)
@@ -1150,6 +1516,8 @@ def channel_commands(cfg, db):
         log(f"  команда в канале: {post.get('text')!r} → {msg}")
         tg("sendMessage", chat_id=chat, text=msg,
            reply_parameters={"message_id": post.get("message_id"), "allow_sending_without_reply": True})
+    if finds:
+        find_requests(cfg, db, finds)
 
 
 def recheck(cfg, db):
