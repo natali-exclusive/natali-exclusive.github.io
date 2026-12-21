@@ -691,29 +691,34 @@ def eb_words(s):
 
 
 def eb_find(cfg, o):
-    """public_id объекта в EasyBase или None. Совпасть должны: комнаты, этаж, этажность (если известна),
-    площадь (±1.5 м²), цена (±5%) и улица из EasyBase должна встречаться в тексте нашего объявления."""
+    """public_id объекта в EasyBase или None. Совпасть должны: комнаты, этаж и этажность (проверяем сами —
+    фильтр этажа EasyBase не работает), площадь (±1.5 м²), цена (±5%) и настоящая улица из EasyBase
+    (не ж/м и не микрорайон) должна встречаться в тексте нашего объявления."""
     r, fl, tot, ar = rooms_of(o), floor_of(o), building_floors(o), area_of(o)
     price, unit = price_view(o)
     if not (r and fl and ar and price):
         return None
-    q = {"slug": eb_slug(cfg), "limit": 50, "business_type": "rent" if is_rent(o) else "sell", "rooms": r,
-         "floor_from": fl, "floor_to": fl,
-         "square_common_from": round(ar - 1.5, 1), "square_common_to": round(ar + 1.5, 1)}
+    want = "UAH" if unit == "грн" else "USD"
+    q = {"slug": eb_slug(cfg), "limit": 100, "business_type": "rent" if is_rent(o) else "sell", "rooms": r,
+         "square_common_from": round(ar - 1.5, 1), "square_common_to": round(ar + 1.5, 1),
+         "price_from": int(price * 0.95), "price_to": int(price * 1.05) + 1}
     if tot:
         q.update(floors_from=tot, floors_to=tot)
     res = json.loads(fetch(EB_API + "?" + urllib.parse.urlencode(q))).get("results") or []
     ours = eb_words(f'{o.get("title", "")} {o.get("description", "")}')
-    want = "UAH" if unit == "грн" else "USD"
     best = None
     for c in res:
-        try:
-            cp = float(c.get("price") or 0)
-        except (TypeError, ValueError):
-            continue
+        cp, cf, cfl, ca = f_num(c.get("price")), f_num(c.get("floor")), f_num(c.get("floors")), f_num(c.get("square_common"))
         if not cp or str(c.get("currency") or "").upper() != want or abs(cp - price) / price > 0.05:
             continue
-        street = {w for w in eb_words(c.get("street")) if len(w) >= 4 and w not in EB_SKIP and not w.isdigit()}
+        if cf is None or int(cf) != int(fl) or (tot and cfl and int(cfl) != int(tot)):
+            continue
+        if ca and abs(ca - ar) > 1.5:
+            continue
+        st = str(c.get("street") or "")
+        if re.search(r"ж/м|ж\.м|масив|массив|мкр|мікрорайон|микрорайон", st, re.I):
+            continue  # вместо улицы — жилмассив: по нему не понять, тот ли дом
+        street = {w for w in eb_words(st) if len(w) >= 4 and w not in EB_SKIP and not w.isdigit()}
         if not (street & ours):
             continue
         cw = eb_words(c.get("text"))
@@ -739,7 +744,11 @@ def eb_check(cfg, db):
 
     todo = []
     for o in db["objects"].values():
-        if o.get("eb") or o.get("removed") or o.get("hidden"):
+        if o.get("removed") or o.get("hidden"):
+            continue
+        if o.get("eb"):
+            if not o.get("eb2"):  # найдено по старому, менее строгому правилу — перепроверяем первыми
+                todo.append((-1, -(o.get("num") or 0), o))
             continue
         added, last = ts(o.get("added")), ts(o.get("eb_t"))
         if not last:
@@ -755,8 +764,11 @@ def eb_check(cfg, db):
             log(f"EasyBase: ошибка {ex}")
             break
         o["eb_t"] = now_iso()
+        if o.get("eb") and not pid:
+            log(f"  EasyBase: #к{o['num']} — ошибочное совпадение убрано")
+            o.pop("eb", None)
         if pid:
-            o["eb"] = pid
+            o["eb"], o["eb2"] = pid, 1
             found += 1
             log(f"  EasyBase: #к{o['num']} есть ({eb_url(cfg, pid)})")
         time.sleep(0.7)
@@ -1583,6 +1595,10 @@ def recheck(cfg, db):
             notify(o, f"❌ <b>#к{o['num']}</b> снято с публикации — скорее всего, {'сдана' if is_rent(o) else 'продана'}.\n"
                       f"<i>{e(o['title'][:120])}</i>\nНа сайте для клиентов больше не показывается.")
             continue
+        if d and d.get("photos") and d["photos"] != o.get("photos") and not (
+                o.get("source") == "domria" and len(d["photos"]) == 5 < len(o.get("photos") or [])):  # 5 — запасной ответ DOM.RIA
+            o["photos"] = d["photos"]  # продавец поменял фото — показываем новые
+            log(f"  🖼 #к{o['num']}: фото обновлены")
         if not d or d.get("price") in (None, ""):
             continue
         old_p, unit = price_view(o)
