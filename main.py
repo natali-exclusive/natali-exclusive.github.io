@@ -1085,7 +1085,7 @@ def start_token_ok(act, num, sig):
     return hmac.compare_digest(good, sig.lower())
 
 
-START_RE = re.compile(r"^/start\s+([hs])_(\d+)_([0-9a-fA-F]{12})\s*$")
+START_RE = re.compile(r"^/start\s+([hsvu])_(\d+)_([0-9a-fA-F]{12})\s*$")
 
 
 def hkey(k):
@@ -1124,6 +1124,15 @@ def sync_hidden(cfg, db):
 HIDE_REQ_FILE = ROOT / "hide_requests.json"
 
 
+def set_manual(o, act):
+    """Мама сама позвонила и убедилась, что квартира реальная («v»), или сняла отметку («u»)."""
+    if act == "v":
+        o["manual_ok"] = now_iso()
+    else:
+        o.pop("manual_ok", None)
+    log(f"  #к{o['num']}: {'проверено вручную' if act == 'v' else 'отметка «проверено» снята'}")
+
+
 def site_requests(db):
     """Кнопки «Убрать/Вернуть» в Базе пишут запрос в hide_requests.json (через GitHub, без бота)."""
     try:
@@ -1140,6 +1149,8 @@ def site_requests(db):
         if o and act in ("h", "s"):
             o["hidden"], o["hidden_at"] = act == "h", now_iso()
             log(f"  с сайта: {'убрать' if act == 'h' else 'вернуть'} #к{num}")
+        elif o and act in ("v", "u"):
+            set_manual(o, act)
         done = t
     db["hreq_done"] = done
 
@@ -1534,7 +1545,10 @@ def channel_commands(cfg, db):
         if sm:  # кнопка «Убрать с сайта» в Базе → ссылка на бота с подписью паролем Базы
             act, num = sm.group(1), int(sm.group(2))
             o = next((x for x in db["objects"].values() if x["num"] == num), None)
-            if o and start_token_ok(act, num, sm.group(3)):
+            if o and start_token_ok(act, num, sm.group(3)) and act in ("v", "u"):
+                set_manual(o, act)
+                msg = f"📞 #к{num}: позначено «Перевірено особисто»" if act == "v" else f"✅ #к{num}: позначку «Перевірено особисто» знято"
+            elif o and start_token_ok(act, num, sm.group(3)):
                 o["hidden"], o["hidden_at"] = act == "h", now_iso()
                 msg = f"✅ #к{num} прибрано з сайту" if act == "h" else f"✅ #к{num} знову на сайті"
             else:
@@ -1852,7 +1866,7 @@ h1,h2,.ttl,.desc,.addr,.pr b{overflow-wrap:anywhere}
 .morebtn{margin-top:10px;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:15px;font-weight:600;cursor:pointer}
 .xtog{display:none}
 @media(max-width:720px){.xf{display:none}.xf.open{display:flex}.xtog{display:inline-block}}
-.ebb{display:inline-block;margin:6px 0 2px;font-size:12.5px;font-weight:700;padding:3px 9px;border-radius:8px;text-decoration:none}.ebb.ok{background:#e7f6ec;color:#1b7a3a}.ebb.wait{background:#fff4e0;color:#9a5b00}
+.ebb{display:inline-block;margin:6px 0 2px;font-size:12.5px;font-weight:700;padding:3px 9px;border-radius:8px;text-decoration:none}.ebb.ok{background:#e7f6ec;color:#1b7a3a}.ebb.wait{background:#fff4e0;color:#9a5b00}.ebb.hand{background:#e6f0ff;color:#1747a6}
 .fresh-b{position:absolute;left:12px;top:42px;background:var(--ok);color:#fff;font-size:12px;font-weight:700;padding:4px 10px;border-radius:8px}
 .mprice{display:none;font-size:26px;font-weight:800;margin:4px 0 2px}
 @media(max-width:860px){.mprice{display:block}}
@@ -2076,6 +2090,8 @@ def build_card(cfg, o, pool=None):
 
 
 def eb_badge(cfg, o):
+    if o.get("manual_ok"):
+        return '<div class="ebb hand">📞 Перевірено рієлтором особисто — власник на зв’язку, квартира реальна</div>'
     st = eb_state(o)
     if st == 1:
         return f'<a class="ebb ok" href="{e(eb_url(cfg, o["eb"]))}" target="_blank" rel="noopener">✅ Перевірений об’єкт — є в каталозі агенції</a>'
@@ -2100,7 +2116,7 @@ def public_items(objs):
             "p": p, "u": unit, "dl": "r" if is_rent(o) else "s",
             "i": (o.get("photos") or [""])[0], "r": rooms_of(o), "c": card_chips(o),
             "f": building_floors(o), "s": area_of(o), "l": floor_of(o), "ds": district_of(o), "pt": pets_of(o),
-            "cr": o.get("created") or o.get("added") or "", "eb": eb_state(o),
+            "cr": o.get("created") or o.get("added") or "", "eb": 2 if o.get("manual_ok") else eb_state(o),
         })
     return items
 
@@ -2111,7 +2127,7 @@ const fmt=v=>Number(v).toLocaleString('uk-UA');
 const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function card(o,base){base=base||'';const pr=o.p?(fmt(o.p)+(o.u==='грн'?' грн/міс':' $')):'Ціна за запитом';
 const pm=o.p&&o.s&&o.u==='$'?`<div class="note">${fmt(Math.round(o.p/o.s))} $/м²</div>`:'';
-return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Оренда':'Продаж'}</span><span class="no">№${o.n}</span>${o.cr&&(Date.now()-Date.parse(o.cr))<86400000?'<span class="fresh-b">Нове</span>':''}</div><div class="ib"><div class="price">${pr}</div>${pm}${o.eb===1?'<div class="ebb ok">✅ Перевірений об’єкт</div>':o.eb===0?'<div class="ebb wait">🕓 Перевіряється</div>':''}<div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div><div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div></div></a>`}
+return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Оренда':'Продаж'}</span><span class="no">№${o.n}</span>${o.cr&&(Date.now()-Date.parse(o.cr))<86400000?'<span class="fresh-b">Нове</span>':''}</div><div class="ib"><div class="price">${pr}</div>${pm}${o.eb===2?'<div class="ebb hand">📞 Перевірено особисто</div>':o.eb===1?'<div class="ebb ok">✅ Перевірений об’єкт</div>':o.eb===0?'<div class="ebb wait">🕓 Перевіряється</div>':''}<div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div><div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div></div></a>`}
 """
 
 INDEX_JS = r"""
@@ -2399,7 +2415,7 @@ def build_admin(cfg, db, base):
             "ph": o.get("seller_phone") or "", "sn": o.get("seller_name", ""),
             "rm": o.get("removed") or "", "hs": o.get("price_history") or [], "ds": district_of(o),
             "cl": f'{base}/o/{o["num"]}.html', "hd": 1 if o.get("hidden") else 0,
-            "eb": eb_state(o), "ebu": eb_url(cfg, o["eb"]) if o.get("eb") else "",
+            "eb": eb_state(o), "ebu": eb_url(cfg, o["eb"]) if o.get("eb") else "", "mv": 1 if o.get("manual_ok") else 0,
             "dp": o.get("dup_of") or 0, "al": alts.get(o["num"], []),
         })
     items.sort(key=lambda x: -x["n"])
@@ -2428,10 +2444,10 @@ ADMIN_HTML = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 .err{color:#dc2626;font-size:14px;min-height:20px}
 .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0 12px}
 .bar h1{margin:0;font-size:24px;margin-right:auto}
-.ebb{display:inline-block;margin:6px 0 2px;font-size:12.5px;font-weight:700;padding:3px 9px;border-radius:8px;text-decoration:none}.ebb.ok{background:#e7f6ec;color:#1b7a3a}.ebb.wait{background:#fff4e0;color:#9a5b00}
+.ebb{display:inline-block;margin:6px 0 2px;font-size:12.5px;font-weight:700;padding:3px 9px;border-radius:8px;text-decoration:none}.ebb.ok{background:#e7f6ec;color:#1b7a3a}.ebb.wait{background:#fff4e0;color:#9a5b00}.ebb.hand{background:#e6f0ff;color:#1747a6}
 .kd{display:inline-flex;gap:4px;align-items:center;font-size:12px;font-weight:700;padding:3px 8px;border-radius:8px}
 .hbtn{padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px;font-weight:600;color:var(--ink)}
-.kd.owner{background:#dcfce7;color:#166534}.kd.agent{background:#fee2e2;color:#991b1b}.kd.none{background:#f1f5f9;color:#475569}
+.kd.hand{background:#e6f0ff;color:#1747a6}.kd.owner{background:#dcfce7;color:#166534}.kd.agent{background:#fee2e2;color:#991b1b}.kd.none{background:#f1f5f9;color:#475569}
 .kd.rm{background:#fef3c7;color:#92400e}.kd.down{background:#dcfce7;color:#166534}.kd.up{background:#fee2e2;color:#991b1b}
 .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
 .acts a,.acts button{flex:1 1 auto;text-align:center;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px;font-weight:600;cursor:pointer;color:var(--ink)}
@@ -2552,14 +2568,15 @@ ${o.dp?`<div class="note">🔁 Дубль #к${o.dp} — та же кварти�
 <div class="when">${o.cr?`<span class="${fresh?'fresh':''}">${fresh?'🆕 ':''}Опубликовано ${ago(o.cr)}</span> · `:''}в базе ${ago(o.d)}</div>
 ${o.ph?`<div style="margin-top:6px">☎️ <a href="tel:${esc(o.ph)}"><b>${esc(o.ph)}</b></a> ${esc(o.sn)}</div>`:o.sn?`<div class="note" style="margin-top:6px">Продавец: ${esc(o.sn)}</div>`:''}
 <div class="acts"><a class="pri" href="${esc(o.url)}" target="_blank" rel="noreferrer">Оригинал ↗</a><button data-cl="${esc(o.cl)}">📋 Ссылка клиенту</button><a href="${esc(o.cl)}" target="_blank">👁</a></div>
-${(BOT||GH)?((o.hd||PEND[o.n]==='h')&&PEND[o.n]!=='s'?`<div class="acts">${PEND[o.n]?'<span class="note">⏳ уберётся с сайта за ~10 мин</span>':'<span class="kd rm">🙈 убрано с сайта</span>'}<a class="hbtn" data-hide="${o.n}" data-act="s" target="_blank" rel="noopener" href="#">↩️ Вернуть на сайт</a></div>`:`<div class="acts">${PEND[o.n]==='s'?'<span class="note">⏳ вернётся за ~10 мин</span>':''}<a class="hbtn" data-hide="${o.n}" data-act="h" target="_blank" rel="noopener" href="#">🗑 Убрать с сайта</a></div>`):''}</div></div>`}
+${(BOT||GH)?((o.hd||PEND[o.n]==='h')&&PEND[o.n]!=='s'?`<div class="acts">${PEND[o.n]?'<span class="note">⏳ уберётся с сайта за ~10 мин</span>':'<span class="kd rm">🙈 убрано с сайта</span>'}<a class="hbtn" data-hide="${o.n}" data-act="s" target="_blank" rel="noopener" href="#">↩️ Вернуть на сайт</a></div>`:`<div class="acts">${PEND[o.n]==='s'?'<span class="note">⏳ вернётся за ~10 мин</span>':''}<a class="hbtn" data-hide="${o.n}" data-act="h" target="_blank" rel="noopener" href="#">🗑 Убрать с сайта</a></div>`):''}
+${(BOT||GH)&&!o.rm?((o.mv||PEND['v'+o.n]==='v')&&PEND['v'+o.n]!=='u'?`<div class="acts"><span class="kd hand">📞 Проверено вами${PEND['v'+o.n]?' · появится на сайте за ~10 мин':''}</span><a class="hbtn" data-ver="${o.n}" data-act="u" target="_blank" rel="noopener" href="#">Снять</a></div>`:`<div class="acts">${PEND['v'+o.n]==='u'?'<span class="note">⏳ снимется за ~10 мин</span>':''}<a class="hbtn" data-ver="${o.n}" data-act="v" target="_blank" rel="noopener" href="#">📞 Проверила — квартира реальная</a></div>`):''}</div></div>`}
 const BOT='__BOT__';let GH=null,PEND={};
 async function ghReq(n,a){const api='https://api.github.com/repos/'+GH.r+'/contents/hide_requests.json',hd={Authorization:'Bearer '+GH.t,Accept:'application/vnd.github+json'};
  for(let i=0;i<4;i++){let list=[],sha;const g=await fetch(api+'?ref=main&t='+Date.now(),{headers:hd,cache:'no-store'});
   if(g.ok){const j=await g.json();sha=j.sha;try{list=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\n/g,'')),c=>c.charCodeAt(0))))}catch(e){list=[]}}
   else if(g.status!==404)throw new Error('GitHub '+g.status);
   list.push({n,a,t:new Date().toISOString()});list=list.slice(-300);
-  const body={message:(a==='h'?'Убрать':'Вернуть')+' #к'+n,content:btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(list)))),branch:'main'};if(sha)body.sha=sha;
+  const body={message:({h:'Убрать',s:'Вернуть',v:'Проверено вручную',u:'Снять «проверено»'}[a]||a)+' #к'+n,content:btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(list)))),branch:'main'};if(sha)body.sha=sha;
   const p=await fetch(api,{method:'PUT',headers:hd,body:JSON.stringify(body)});if(p.ok)return;if(p.status!==409&&p.status!==422)throw new Error('GitHub '+p.status);
   await new Promise(r=>setTimeout(r,800))}
  throw new Error('GitHub занят, попробуйте ещё раз')}try{PEND=JSON.parse(st.get('kvpend')||'{}')}catch(e){}
@@ -2578,9 +2595,9 @@ const so=$('so').value,big=1e12,pm=o=>o.p&&o.s?o.p/o.s:big;
 L.sort({new:(a,b)=>b.n-a.n,pa:(a,b)=>(a.p||big)-(b.p||big),pd:(a,b)=>(b.p||0)-(a.p||0),m2:(a,b)=>pm(a)-pm(b),sd:(a,b)=>(b.s||0)-(a.s||0),sa:(a,b)=>(a.s||big)-(b.s||big)}[so]);
 $('cnt').textContent=L.length+' из '+D.length;
 $('g').innerHTML=L.slice(0,lim).map(card).join('')||'<p class="note">Ничего не найдено</p>';
-if(!GH)document.querySelectorAll('#g a[data-hide]').forEach(async a=>{a.href=await hideLink(+a.dataset.hide,a.dataset.act)});
+if(!GH)document.querySelectorAll('#g a[data-hide],#g a[data-ver]').forEach(async a=>{a.href=await hideLink(+(a.dataset.hide||a.dataset.ver),a.dataset.act)});
 $('more').style.display=L.length>lim?'inline-block':'none';save();selbar();}
-function init(){for(const o of D){if(PEND[o.n]&&((PEND[o.n]==='h')===!!o.hd))delete PEND[o.n]}st.set('kvpend',JSON.stringify(PEND));fill('sr',D.map(o=>o.src));fill('ds',D.map(o=>o.ds));load();
+function init(){for(const o of D){if(PEND[o.n]&&((PEND[o.n]==='h')===!!o.hd))delete PEND[o.n];const pv=PEND['v'+o.n];if(pv&&((pv==='v')===!!o.mv))delete PEND['v'+o.n]}st.set('kvpend',JSON.stringify(PEND));fill('sr',D.map(o=>o.src));fill('ds',D.map(o=>o.ds));load();
  const alive=new Set(D.filter(o=>!o.rm).map(o=>o.n));SEL=new Set([...SEL].filter(n=>alive.has(n)));
  F.concat(C).forEach(x=>$(x).addEventListener('input',()=>{lim=30;draw()}));
  document.querySelectorAll('#rooms button').forEach(b=>b.onclick=()=>{const r=b.dataset.r;R.has(r)?R.delete(r):R.add(r);b.classList.toggle('on');lim=30;draw()});
@@ -2588,6 +2605,10 @@ function init(){for(const o of D){if(PEND[o.n]&&((PEND[o.n]==='h')===!!o.hd))del
  $('rs').onclick=()=>{F.forEach(k=>$(k).value=k==='so'?'new':'');C.forEach(k=>$(k).checked=false);R.clear();setDL('');document.querySelectorAll('#rooms button').forEach(b=>b.classList.remove('on'));lim=30;draw()};
  $('more').onclick=()=>{lim+=30;draw()};
  $('g').addEventListener('click',async ev=>{const b=ev.target.closest('[data-cl]');if(b)copy(b.dataset.cl,'Ссылка для клиента скопирована');
+  const vv=ev.target.closest('[data-ver]');if(vv){const n=+vv.dataset.ver,act=vv.dataset.act,pk='v'+n;
+   if(GH){ev.preventDefault();try{await ghReq(n,act);PEND[pk]=act;st.set('kvpend',JSON.stringify(PEND));toast(act==='v'?'Готово — значок «Перевірено особисто» появится на сайте за ~10 минут':'Готово — отметка снимется за ~10 минут');draw()}catch(e){toast('Не получилось: '+e.message)}return}
+   if(vv.getAttribute('href')==='#'){ev.preventDefault();return}
+   PEND[pk]=act;st.set('kvpend',JSON.stringify(PEND));toast('Нажмите «Старт» в Telegram — через ~10 минут обновится');setTimeout(draw,300);return}
   const h=ev.target.closest('[data-hide]');if(!h)return;const n=+h.dataset.hide,act=h.dataset.act;
   if(GH){ev.preventDefault();if(act==='h'&&!confirm('Убрать #к'+n+' с сайта?'))return;
    try{await ghReq(n,act);PEND[n]=act;st.set('kvpend',JSON.stringify(PEND));toast(act==='h'?'Готово — уберётся с сайта за ~10 минут':'Готово — вернётся на сайт за ~10 минут');draw()}
