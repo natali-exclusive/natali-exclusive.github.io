@@ -283,6 +283,23 @@ def is_rent(o):
     return bool(RENT_RE.search(o.get("category") or "")) or o.get("deal") == "rent"
 
 
+RENT_WORDS = re.compile(r"(?<![а-яіїєґ])(здам|сдам|здаю|сдаю|здається|сдается|оренд|аренд|в\s+найм|посуточ|подобов)", re.I)
+SALE_WORDS = re.compile(r"(?<![а-яіїєґ])(продам|продаю|продаж|продажа|продается|продається)", re.I)
+
+
+def deal_fix(o):
+    """На OLX аренду часто выкладывают в раздел продажи («Здам 1к … 300 $»). Возвращает правильную категорию или None."""
+    usd = price_view(dict(o, category="Продаж", deal=None))[0]
+    t = o.get("title") or ""
+    if not usd:
+        return None
+    if not is_rent(o) and usd < 5000 and RENT_WORDS.search(t) and not SALE_WORDS.search(t):
+        return "Оренда"
+    if is_rent(o) and usd >= 15000 and SALE_WORDS.search(t) and not RENT_WORDS.search(t):
+        return "Продаж"
+    return None
+
+
 def price_uah(o):
     try:
         v = float(str(o.get("price")).replace(" ", "").replace(",", "."))
@@ -986,6 +1003,8 @@ def post_to_channel(cfg, o, seller_phone, card_url, dup_of):
     ago, fresh = ago_ua(o.get("created")) if o.get("created") else ("", True)
     head = ("🆕 " if fresh else "🏠 ") + ("Нова квартира в оренду" if rent else "Нова квартира")
     lines = [f"<b>{head}</b>  #к{o['num']}", ""]
+    if o.get("alert"):
+        lines[1:1] = [f"📌 <b>Ваш пошук: {e(o['alert'])}</b>"]
     place = o.get("address") or ""
     if place:
         lines.append(e(place))
@@ -2059,9 +2078,9 @@ def build_card(cfg, o, pool=None):
 def eb_badge(cfg, o):
     st = eb_state(o)
     if st == 1:
-        return f'<a class="ebb ok" href="{e(eb_url(cfg, o["eb"]))}" target="_blank" rel="noopener">✅ Є в EasyBase — перевірено модерацією</a>'
+        return f'<a class="ebb ok" href="{e(eb_url(cfg, o["eb"]))}" target="_blank" rel="noopener">✅ Перевірений об’єкт — є в каталозі агенції</a>'
     if st == 0:
-        return '<div class="ebb wait">⏳ Ще не в EasyBase (з\'являється там приблизно через 3 години після модерації)</div>'
+        return '<div class="ebb wait">🕓 Об\'єкт ще перевіряється агенцією</div>'
     return ""
 
 
@@ -2092,7 +2111,7 @@ const fmt=v=>Number(v).toLocaleString('uk-UA');
 const esc=s=>String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function card(o,base){base=base||'';const pr=o.p?(fmt(o.p)+(o.u==='грн'?' грн/міс':' $')):'Ціна за запитом';
 const pm=o.p&&o.s&&o.u==='$'?`<div class="note">${fmt(Math.round(o.p/o.s))} $/м²</div>`:'';
-return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Оренда':'Продаж'}</span><span class="no">№${o.n}</span>${o.cr&&(Date.now()-Date.parse(o.cr))<86400000?'<span class="fresh-b">Нове</span>':''}</div><div class="ib"><div class="price">${pr}</div>${pm}${o.eb===1?'<div class="ebb ok">✅ Є в EasyBase</div>':o.eb===0?'<div class="ebb wait">⏳ Ще не в EasyBase</div>':''}<div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div><div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div></div></a>`}
+return `<a class="item" href="${base}o/${o.n}.html"><div class="ph">${o.i?`<img src="${esc(o.i)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`:''}<span class="deal ${o.dl==='r'?'rent':''}">${o.dl==='r'?'Оренда':'Продаж'}</span><span class="no">№${o.n}</span>${o.cr&&(Date.now()-Date.parse(o.cr))<86400000?'<span class="fresh-b">Нове</span>':''}</div><div class="ib"><div class="price">${pr}</div>${pm}${o.eb===1?'<div class="ebb ok">✅ Перевірений об’єкт</div>':o.eb===0?'<div class="ebb wait">🕓 Перевіряється</div>':''}<div class="ttl">${esc(o.t)}</div><div class="addr">${esc(o.a)}</div><div class="chips">${o.c.map(c=>`<span class="chip">${esc(c)}</span>`).join('')}</div></div></a>`}
 """
 
 INDEX_JS = r"""
@@ -2725,6 +2744,14 @@ def main():
     except Exception as ex:  # noqa — склейка не должна ломать сбор
         log(f"дубли: ошибка {ex}")
 
+    nfix = 0
+    for o in db["objects"].values():
+        fixed = deal_fix(o)
+        if fixed:
+            o["category"], nfix = fixed, nfix + 1
+    if nfix:
+        log(f"Исправлена категория (аренда в продаже и наоборот): {nfix}")
+
     for s in cfg.get("searches", []):
         url = (s.get("url") or "").strip()
         if not url.startswith("http"):
@@ -2781,12 +2808,19 @@ def main():
                 db["skipped"], db["floors_reset"] = [], True
             if key in db["objects"] or key in db.setdefault("skipped", []):
                 continue
+            if s.get("must") and key in db.get("nomatch", []):
+                continue
             try:
                 page = fetch_listing(code, link)
             except Exception as ex:  # noqa
                 log(f"  {link}: {ex}")
                 continue
             d = parse_listing(code, link, page)
+            if s.get("must") and not re.search(s["must"], f'{d["title"]} {d["description"]} {d["address"]}', re.I):
+                nm = db.setdefault("nomatch", [])  # не та улица — больше не открываем (общий поиск района добавит сам)
+                nm.append(key)
+                db["nomatch"] = nm[-5000:]
+                continue
             d["seller_kind"], d["seller_why"] = seller_kind(d, labels.get(link))
             if not d["title"]:
                 log(f"  {link}: не удалось разобрать")
@@ -2808,8 +2842,15 @@ def main():
                  "seller_kind": d["seller_kind"], "seller_why": d["seller_why"],
                  "created": d.get("created", ""), "category": category,
                  "district": d.get("district") or district_default, "tg": False}
+            if s.get("alert"):
+                o["alert"] = s["alert"]
+            fcfg = dict(cfg, min_building_floors=s["min_floors"]) if "min_floors" in s else cfg
             if admin_pw() and d.get("seller_phone"):
                 o["seller_phone"] = d["seller_phone"]  # база зашифрована — можно хранить
+            fixed = deal_fix(o)
+            if fixed:
+                log(f"    это {'аренда' if fixed == 'Оренда' else 'продажа'}, выложенная не в тот раздел — категория исправлена, в канал не шлю")
+                o["category"] = fixed
             sig = signature(o)
             dup = sigs.get(sig) if sig else None
             if sig and not dup:
@@ -2826,7 +2867,9 @@ def main():
                 DUPB.setdefault(dup_bucket(o), []).append(o)
             if same:
                 log(f"    дубль #к{same} (та же квартира) — на сайте один раз, в канал не шлю")
-            elif telegram_on and tg_allowed(cfg, o) and not floor_ok(cfg, o):
+            elif fixed:
+                pass
+            elif telegram_on and tg_allowed(cfg, o) and not floor_ok(fcfg, o):
                 log(f"    в канал не шлю: дом {building_floors(o)} эт. (только на сайт)")
             elif telegram_on and tg_allowed(cfg, o) and too_old_for_tg(cfg, o):
                 age = age_minutes(o.get("created")) or 0

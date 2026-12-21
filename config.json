@@ -53,6 +53,26 @@
  "searches": [
   {
    "category": "Продаж",
+   "district": "Новокодацький",
+   "note": "1к на пр. Свободи (OLX)",
+   "alert": "1к на пр. Свободи",
+   "must": "свобод[иы](?![а-яіїєґ])|(?:просп|пр)\\w*\\.?\\s*свобод",
+   "min_floors": 0,
+   "pages": 3,
+   "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/?search%5Bdistrict_id%5D=123&search%5Border%5D=created_at:desc&currency=USD&search%5Bfilter_enum_number_of_rooms_string%5D%5B0%5D=odnokomnatnye"
+  },
+  {
+   "category": "Продаж",
+   "district": "Новокодацький",
+   "note": "1к на пр. Свободи (DOM.RIA)",
+   "alert": "1к на пр. Свободи",
+   "must": "свобод[иы](?![а-яіїєґ])|(?:просп|пр)\\w*\\.?\\s*свобод",
+   "min_floors": 0,
+   "pages": 1,
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=15167&excludeSold=1&wo_dupl=1&characteristic%5B209%5D%5Bfrom%5D=1&characteristic%5B209%5D%5Bto%5D=1&sort=created_at&period=0&lang_id=4&limit=40&page=0"
+  },
+  {
+   "category": "Продаж",
    "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/?search%5Bdistrict_id%5D=123&search%5Border%5D=created_at:desc&currency=USD",
    "district": "Новокодацький",
    "pages": 5
