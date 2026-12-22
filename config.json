@@ -73,6 +73,36 @@
   },
   {
    "category": "Продаж",
+   "district": "Новокодацький",
+   "note": "Сухачівка (OLX)",
+   "alert": "Сухачівка",
+   "must": "[сc]у[хx][аaоo]ч|su[hk]{1,2}ach",
+   "min_floors": 0,
+   "pages": 2,
+   "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/?search%5Bdistrict_id%5D=123&search%5Border%5D=created_at:desc&currency=USD"
+  },
+  {
+   "category": "Продаж",
+   "district": "Новокодацький",
+   "note": "Сухачівка (DOM.RIA)",
+   "alert": "Сухачівка",
+   "must": "[сc]у[хx][аaоo]ч|su[hk]{1,2}ach",
+   "min_floors": 0,
+   "pages": 1,
+   "url": "https://dom.ria.com/node/searchEngine/v2/?category=1&realty_type=2&operation=1&state_id=11&city_id=11&district_id=15167&excludeSold=1&wo_dupl=1&sort=created_at&period=0&lang_id=4&limit=15&page=0"
+  },
+  {
+   "category": "Продаж",
+   "district": "Новокодацький",
+   "note": "Сухачівка (M2bomber)",
+   "alert": "Сухачівка",
+   "must": "[сc]у[хx][аaоo]ч|su[hk]{1,2}ach",
+   "min_floors": 0,
+   "pages": 1,
+   "url": "https://ua.m2bomber.com/flat-sell/novokodackii-raion-5-1017310"
+  },
+  {
+   "category": "Продаж",
    "url": "https://www.olx.ua/uk/nedvizhimost/kvartiry/prodazha-kvartir/dnepr/?search%5Bdistrict_id%5D=123&search%5Border%5D=created_at:desc&currency=USD",
    "district": "Новокодацький",
    "pages": 5
