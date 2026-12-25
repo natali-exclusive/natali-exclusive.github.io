@@ -2723,6 +2723,22 @@ def signature(o):
 CFG = {}
 
 
+DOWN_HOURS = 3
+
+
+def down_sources(db, problems, worked, now=None):
+    """Сайты, которые молчат дольше DOWN_HOURS. Разовый сбой одного поиска — не повод для тревоги:
+    следующий запуск через 10 минут всё доберёт."""
+    now = now or time.time()
+    since = db.setdefault("down_since", {})
+    for name in worked:
+        since.pop(name, None)
+    for name in problems:
+        if name not in worked:
+            since.setdefault(name, now)
+    return sorted(n for n, t in since.items() if now - t >= DOWN_HOURS * 3600)
+
+
 def main():
     cfg = load_json(CONFIG_FILE, None)
     if not cfg:
@@ -2758,6 +2774,7 @@ def main():
 
     sigs = {signature(o): o["num"] for o in db["objects"].values() if signature(o) and not o.get("removed")}
     new_total, limit, problems = 0, int(cfg.get("max_new_per_run", 25)), []
+    worked = set()  # сайты, где открылся хотя бы один поиск
     try:
         n = mark_dups(db)
         if n:
@@ -2820,6 +2837,7 @@ def main():
         if not links:
             problems.append(name)
             continue
+        worked.add(name)
 
         for link in links:
             if new_total >= limit:
@@ -2919,10 +2937,11 @@ def main():
     except Exception as ex:  # noqa
         log(f"дубли: ошибка {ex}")
     today = datetime.date.today().isoformat()
-    if problems and db.get("warned") != today:
+    bad = down_sources(db, problems, worked)
+    if bad and db.get("warned") != today:
         tg("sendMessage", chat_id=os.environ.get("TG_CHAT_ID"),
-           text="⚠️ Сегодня не получилось собрать объявления с: " + ", ".join(problems) +
-                ".\nСкорее всего, сайт временно не пустил сборщик или изменил страницу.")
+           text=f"⚠️ Уже больше {DOWN_HOURS} часов не получается собрать объявления с: " + ", ".join(bad) +
+                ".\nСкорее всего, сайт не пускает сборщик или изменил страницу.")
         db["warned"] = today
 
     save_db(db)
